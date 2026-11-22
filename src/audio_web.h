@@ -52,7 +52,7 @@ EM_JS(void, js_initSound, (), {
     window._tornadoAudio.musicGain = dg;
 });
 
-EM_JS(void, js_playDestroySound, (), {
+EM_JS(void, js_playDestroySound, (int combo), {
     var a = window._tornadoAudio; if (!a) return;
     var ctx = a.ctx;
     var len = (ctx.sampleRate * 0.3)|0;
@@ -63,10 +63,47 @@ EM_JS(void, js_playDestroySound, (), {
         d[i] = (Math.random() * 2 - 1) * env * env;
     }
     var src = ctx.createBufferSource(); src.buffer = buf;
-    var lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 400;
+    var lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 380 + Math.min(combo, 15) * 18;
     var g = ctx.createGain(); g.gain.value = 0.35;
     src.connect(lp); lp.connect(g); g.connect(a.master);
     src.start();
+    if (combo > 1) {
+        var osc = ctx.createOscillator();
+        var cg = ctx.createGain();
+        var pitch = 240 * Math.pow(1.059463, Math.min(combo, 16));
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(pitch, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(pitch * 1.25, ctx.currentTime + 0.11);
+        cg.gain.setValueAtTime(0.09, ctx.currentTime);
+        cg.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+        osc.connect(cg); cg.connect(a.master);
+        osc.start(); osc.stop(ctx.currentTime + 0.12);
+    }
+});
+
+EM_JS(void, js_playCarHornSound, (), {
+    var a = window._tornadoAudio; if (!a) return;
+    var ctx = a.ctx;
+    var freqs = [370, 466];
+    for (var i = 0; i < 2; i++) {
+        var osc = ctx.createOscillator();
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(freqs[i], ctx.currentTime);
+        osc.frequency.linearRampToValueAtTime(freqs[i] * 0.88, ctx.currentTime + 0.22);
+        var lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 1100;
+        var g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, ctx.currentTime);
+        g.gain.linearRampToValueAtTime(0.07, ctx.currentTime + 0.02);
+        g.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.22);
+        osc.connect(lp); lp.connect(g); g.connect(a.master);
+        osc.start(); osc.stop(ctx.currentTime + 0.22);
+    }
+});
+
+EM_JS(void, js_setAudioPaused, (int paused), {
+    var a = window._tornadoAudio; if (!a || !a.ctx) return;
+    if (a.windGain) a.windGain.gain.value = paused ? 0.0 : 0.15;
+    if (a.musicGain) a.musicGain.gain.value = paused ? 0.0 : 0.045;
 });
 
 EM_JS(void, js_playPowerUpSound, (), {
@@ -210,9 +247,23 @@ static void vibrate(int ms) {
     (void)ms;
 #endif
 }
-static void playDestroySound() {
+static void playDestroySound(int combo = 1) {
 #ifdef PLATFORM_EMSCRIPTEN
-    if (!g_soundMuted) js_playDestroySound();
+    if (!g_soundMuted) js_playDestroySound(combo);
+#else
+    (void)combo;
+#endif
+}
+static void playCarHornSound() {
+#ifdef PLATFORM_EMSCRIPTEN
+    if (!g_soundMuted) js_playCarHornSound();
+#endif
+}
+static void setAudioPaused(bool paused) {
+#ifdef PLATFORM_EMSCRIPTEN
+    js_setAudioPaused(paused ? 1 : 0);
+#else
+    (void)paused;
 #endif
 }
 static void playPowerUpSound() {

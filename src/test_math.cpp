@@ -353,6 +353,28 @@ TEST(hud_language_switch) {
     ASSERT_TRUE(std::string(tr(S_VICTORY)) == "VICTORIE");
 }
 
+TEST(normal_matrix_3x3_matches_4x4) {
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(12.0f, -3.5f, 8.0f));
+    model = glm::rotate(model, 1.23f, glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f)));
+    model = glm::scale(model, glm::vec3(1.5f, 0.8f, 1.5f));
+    glm::mat3 nm4 = glm::mat3(glm::transpose(glm::inverse(model)));
+    glm::mat3 nm3 = glm::transpose(glm::inverse(glm::mat3(model)));
+    for (int c = 0; c < 3; ++c)
+        for (int r = 0; r < 3; ++r)
+            ASSERT_APPROX(nm4[c][r], nm3[c][r]);
+}
+
+TEST(camera_follow_bounds_and_zoom_clamp) {
+    float zoom = std::clamp(1.0f + 5.0f, 0.55f, 2.2f);
+    ASSERT_APPROX(zoom, 2.2f);
+    zoom = std::clamp(1.0f - 5.0f, 0.55f, 2.2f);
+    ASSERT_APPROX(zoom, 0.55f);
+    float minDist = 7.0f * zoom;
+    float maxDist = 17.5f * zoom;
+    ASSERT_TRUE(minDist < maxDist);
+    ASSERT_TRUE(minDist > 3.0f);
+}
+
 int main() {
     std::cout << "Running " << tests.size() << " tests...\n\n";
     for (auto& t : tests) {

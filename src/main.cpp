@@ -314,6 +314,7 @@ struct AppState {
 
     // Run stats
     int   maxCombo   = 0;
+    int   bestScore  = 0;
     float runStartT  = 0.0f;   // game time when the current run began
 
     // Tornado path trail (world XZ positions)
@@ -380,7 +381,7 @@ struct AppState {
     std::vector<ScorePopup> scorePopups;
 
     // Ground scorch marks
-    std::vector<ScorchMark> scorchMarks;
+    std::deque<ScorchMark> scorchMarks;
     float scorchTimer = 0.0f;
     GLuint scorchVAO = 0, scorchVBO = 0, scorchEBO = 0; // simple flat quad for scorch
 
@@ -429,6 +430,26 @@ static int   g_difficulty      = 1;              // 0=easy, 1=normal, 2=hard
 // be switched mid-run (e.g. start on Hard for the board, finish on Easy).
 static int   g_pendingDifficulty = 1;
 static bool  g_reducedMotion   = false;          // no camera shake, soft flashes
+static int   g_tornadoSkin     = 0;              // 0=classic, 1=fire, 2=ice, 3=plasma, 4=gold
+static bool  g_cameraFollow    = false;          // auto-follow tornado camera
+static float g_cameraZoom      = 1.0f;           // distance/zoom multiplier (0.5..2.2)
+
+static void snapCameraToTornado() {
+    auto& s = app;
+    glm::vec2 toTor(s.tornadoPos.x - s.camera.pos.x, s.tornadoPos.y - s.camera.pos.z);
+    float dist = glm::length(toTor);
+    if (dist > 0.1f) {
+        s.camera.yaw = glm::degrees(atan2f(toTor.y, toTor.x));
+    }
+    float idealDist = 14.0f * g_cameraZoom;
+    float yawR = glm::radians(s.camera.yaw);
+    glm::vec2 fwd(cosf(yawR), sinf(yawR));
+    s.camera.pos.x = s.tornadoPos.x - fwd.x * idealDist;
+    s.camera.pos.z = s.tornadoPos.y - fwd.y * idealDist;
+    float groundY = getTerrainHeight(s.camera.pos.x, s.camera.pos.z);
+    s.camera.pos.y = std::max(groundY + 2.4f * g_cameraZoom, WATER_LEVEL + 1.8f);
+    s.camera.pitch = -8.0f;
+}
 
 // Per-difficulty multipliers (index by g_difficulty)
 static float diffDecayMult()   { const float v[3] = {0.6f, 1.0f, 1.5f};  return v[std::clamp(g_difficulty,0,2)]; }
@@ -556,6 +577,7 @@ static int runStat(int which) {
         case STAT_DESTROYED:  return s.score.totalDestroyed;
         case STAT_PHASE:      return (int)s.gamePhase;
         case STAT_TORNADO_X10:return (int)(s.tornadoScale * 10.0f);
+        case STAT_EF_SCALE:   return std::clamp(s.wave.efScale, 0, 5);
         default:              return 0;
     }
 }
@@ -585,6 +607,21 @@ extern "C" {
     }
     EMSCRIPTEN_KEEPALIVE void set_paused(int paused) {
         g_paused = (paused != 0);
+        setAudioPaused(g_paused);
+    }
+    EMSCRIPTEN_KEEPALIVE void set_tornado_skin(int skin) {
+        g_tornadoSkin = std::clamp(skin, 0, 4);
+    }
+    EMSCRIPTEN_KEEPALIVE void set_camera_follow(int on) {
+        g_cameraFollow = (on != 0);
+    }
+    EMSCRIPTEN_KEEPALIVE void camera_zoom(float delta) {
+        if (std::isfinite(delta)) {
+            g_cameraZoom = std::clamp(g_cameraZoom + delta, 0.55f, 2.2f);
+        }
+    }
+    EMSCRIPTEN_KEEPALIVE void snap_camera_to_tornado() {
+        snapCameraToTornado();
     }
     EMSCRIPTEN_KEEPALIVE void set_difficulty(int level) {
         g_pendingDifficulty = std::clamp(level, 0, 2);
@@ -1087,13 +1124,25 @@ static void getFramebufferSize(GLFWwindow* window, int* w, int* h) {
 #endif
 }
 
-// ── GLFW callback ────────────────────────────────────────────────────
+// ── GLFW callbacks ───────────────────────────────────────────────────
 static void cursorPosCallback(GLFWwindow* window, double xpos, double ypos) {
     int w, h;
     glfwGetWindowSize(window, &w, &h);
     if (w <= 0 || h <= 0) return;
     g_mouseX =  (xpos / (double)w) * 2.0 - 1.0;
     g_mouseY = -((ypos / (double)h) * 2.0 - 1.0);
+}
+
+static void scrollCallback(GLFWwindow* /*window*/, double /*xoffset*/, double yoffset) {
+    if (!std::isfinite(yoffset) || yoffset == 0.0) return;
+    float step = (float)(-yoffset) * 0.1f;
+    g_cameraZoom = std::clamp(g_cameraZoom + step, 0.55f, 2.2f);
+    if (!g_cameraFollow && app.gamePhase != GamePhase::MENU) {
+        float yawR = glm::radians(app.camera.yaw);
+        float pitchR = glm::radians(app.camera.pitch);
+        glm::vec3 dir(cosf(yawR) * cosf(pitchR), sinf(pitchR), sinf(yawR) * cosf(pitchR));
+        app.camera.pos -= glm::normalize(dir) * (step * 8.0f);
+    }
 }
 
 
@@ -1383,7 +1432,7 @@ static void main_loop() {
                 newPoints += PTS_HOUSE;
                 s.tornadoScale = std::min(s.tornadoScale + TORNADO_GROWTH_PER_OBJ, TORNADO_MAX_SCALE);
                 if ((int)s.scorchMarks.size() >= MAX_SCORCH_MARKS)
-                    s.scorchMarks.erase(s.scorchMarks.begin());
+                    s.scorchMarks.pop_front();
                 s.scorchMarks.push_back({h.pos, 1.5f});
             }
         }
@@ -1529,6 +1578,7 @@ static void main_loop() {
                 s.wave.destroyed++;
                 destroyedSomething = true;
                 newPoints += PTS_VEHICLE;
+                playCarHornSound();
                 s.tornadoScale = std::min(s.tornadoScale + TORNADO_GROWTH_PER_OBJ * 0.4f, TORNADO_MAX_SCALE);
             }
         }
@@ -1583,17 +1633,18 @@ static void main_loop() {
     // ── Post-destruction: sounds, combo, scoring, wave check ──
     if (destroyedSomething) {
         s.lastDestroyTime = t;
-        playDestroySound();
         s.shakeAmp = std::min(s.shakeAmp + 0.05f + 0.03f * s.tornadoScale, 0.3f);
         // Short haptic tick, throttled so rapid destruction doesn't buzz nonstop
         if (t - s.lastHapticTime > 0.18f) { vibrate(12); s.lastHapticTime = t; }
         // Combo: increment, apply multiplier, reset timer
         s.comboCount++;
+        playDestroySound(s.comboCount);
         s.comboTimer      = COMBO_WINDOW;
         s.comboMultiplier = 1.0f + std::min(s.comboCount / COMBO_STEP, COMBO_MAX_MULT - 1.0f);
         if (s.comboCount > s.maxCombo) s.maxCombo = s.comboCount;
         int awarded = (int)(newPoints * s.comboMultiplier * scoreMult);
         s.score.scorePoints += awarded;
+        if (s.score.scorePoints > s.bestScore) s.bestScore = s.score.scorePoints;
         // Floating "+N" popup above the tornado
         if (s.scorePopups.size() < 24) {
             float py = getTerrainHeight(s.tornadoPos.x, s.tornadoPos.y) + 2.0f * s.tornadoScale;
@@ -1636,7 +1687,7 @@ static void main_loop() {
     if (s.scorchTimer > 0.15f) {
         s.scorchTimer = 0.0f;
         if ((int)s.scorchMarks.size() >= MAX_SCORCH_MARKS)
-            s.scorchMarks.erase(s.scorchMarks.begin());
+            s.scorchMarks.pop_front();
         s.scorchMarks.push_back({glm::vec3(s.tornadoPos.x, 0.01f, s.tornadoPos.y),
                                   0.8f * s.tornadoScale});
     }
@@ -1760,6 +1811,24 @@ static void main_loop() {
         s.camera.pos += rgt2d * g_touchMoveX * s.camera.speed * dt;
     }
 
+    // Auto-follow camera: smoothly keeps the tornado within viewing range
+    if (g_cameraFollow && (s.gamePhase == GamePhase::PLAYING || s.gamePhase == GamePhase::WAVE_ANNOUNCE)) {
+        glm::vec2 camXZ(s.camera.pos.x, s.camera.pos.z);
+        glm::vec2 toTor = s.tornadoPos - camXZ;
+        float dist = glm::length(toTor);
+        float minDist = 7.0f * g_cameraZoom;
+        float maxDist = 17.5f * g_cameraZoom;
+        if (dist > maxDist && dist > 0.01f) {
+            glm::vec2 pull = (toTor / dist) * (dist - maxDist);
+            s.camera.pos.x += pull.x * std::min(1.0f, 3.2f * dt);
+            s.camera.pos.z += pull.y * std::min(1.0f, 3.2f * dt);
+        } else if (dist < minDist && dist > 0.01f) {
+            glm::vec2 push = (toTor / dist) * (minDist - dist);
+            s.camera.pos.x -= push.x * std::min(1.0f, 2.2f * dt);
+            s.camera.pos.z -= push.y * std::min(1.0f, 2.2f * dt);
+        }
+    }
+
     // Clamp camera above terrain (min 1.5 units above ground)
     float terrainAtCam = getTerrainHeight(s.camera.pos.x, s.camera.pos.z);
     float minCamY = terrainAtCam + 1.5f;
@@ -1797,9 +1866,9 @@ static void main_loop() {
         view = glm::translate(glm::mat4(1.0f), jitter) * view;
     }
 
-    // -- Helper: compute normal matrix from model matrix --
+    // -- Helper: compute normal matrix from model matrix (3x3 is 2.5x faster than 4x4) --
     auto normalMat3 = [](const glm::mat4& model) -> glm::mat3 {
-        return glm::mat3(glm::transpose(glm::inverse(model)));
+        return glm::transpose(glm::inverse(glm::mat3(model)));
     };
 
     // ════════════════════════════════
@@ -1860,6 +1929,7 @@ static void main_loop() {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, s.brickTex);
         glUniform1i(mu.albedo, 0);
+        glBindVertexArray(s.house.vao);
 
         for (auto& h : s.houses) {
             if (h.destroyed) continue;
@@ -1878,7 +1948,6 @@ static void main_loop() {
             // Tint reddish when damaged
             float dmg = 1.0f - h.health;
             glUniform3f(mu.tint, 1.0f, 0.95f - dmg*0.3f, 0.9f - dmg*0.4f);
-            glBindVertexArray(s.house.vao);
             glDrawElements(GL_TRIANGLES, s.house.indexCount, GL_UNSIGNED_INT, nullptr);
         }
     }
@@ -1889,8 +1958,9 @@ static void main_loop() {
         glUniform1i(mu.hasAlbedo, 1);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, s.leafTex);
-
         glUniform1f(mu.windBend, 1.5f);
+        glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
+        glBindVertexArray(s.tree.vao);
 
         for (auto& ct : s.chunkTrees) {
             if (ct.destroyed) continue;
@@ -1906,8 +1976,6 @@ static void main_loop() {
             glm::mat3 nm = normalMat3(model);
             glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
             glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
-            glBindVertexArray(s.tree.vao);
             glDrawElements(GL_TRIANGLES, s.tree.indexCount, GL_UNSIGNED_INT, nullptr);
         }
         glUniform1f(mu.windBend, 0.0f);
@@ -1955,6 +2023,7 @@ static void main_loop() {
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
         glUniform1f(mu.opacity, 1.0f);
+        glBindVertexArray(s.cow.vao);
 
         for (const auto& an : s.animals) {
             if (an.destroyed) continue;
@@ -1977,7 +2046,6 @@ static void main_loop() {
                 tint = (an.genIdx % 2 == 0)               // white / brown cows
                     ? glm::vec3(0.92f, 0.90f, 0.85f) : glm::vec3(0.55f, 0.38f, 0.25f);
             glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glBindVertexArray(s.cow.vao);
             glDrawElements(GL_TRIANGLES, s.cow.indexCount, GL_UNSIGNED_INT, nullptr);
         }
     }
@@ -1988,6 +2056,7 @@ static void main_loop() {
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
         glUniform1f(mu.opacity, 1.0f);
+        glBindVertexArray(s.car.vao);
 
         for (const auto& v : s.vehicles) {
             if (v.destroyed) continue;
@@ -2000,7 +2069,6 @@ static void main_loop() {
             glm::vec3 tint = (v.genIdx % 2 == 0)
                 ? glm::vec3(0.15f, 0.35f, 0.75f) : glm::vec3(0.85f, 0.8f, 0.2f);
             glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glBindVertexArray(s.car.vao);
             glDrawElements(GL_TRIANGLES, s.car.indexCount, GL_UNSIGNED_INT, nullptr);
         }
     }
@@ -2011,6 +2079,7 @@ static void main_loop() {
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
         glUniform1f(mu.opacity, 1.0f);
+        glBindVertexArray(s.bird.vao);
 
         for (const auto& b : s.birds) {
             if (b.destroyed) continue;
@@ -2024,16 +2093,21 @@ static void main_loop() {
             glm::vec3 tint = (b.genIdx % 2 == 0)
                 ? glm::vec3(0.2f, 0.2f, 0.24f) : glm::vec3(0.35f, 0.28f, 0.22f);
             glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glBindVertexArray(s.bird.vao);
             glDrawElements(GL_TRIANGLES, s.bird.indexCount, GL_UNSIGNED_INT, nullptr);
         }
     }
+
+    // ── Translucent 3D passes (power-ups, scorch marks, tornado, fading debris, particles, rain) ──
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     // -- Power-ups (floating, glowing cubes) --
     if (!s.powerUps.empty() && s.debrisCube.vao) {
         glUniform1i(mu.objType, 5);
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
+        glUniform1f(mu.opacity, 0.85f);
+        glBindVertexArray(s.debrisCube.vao);
 
         for (const auto& pu : s.powerUps) {
             if (pu.collected) continue;
@@ -2059,8 +2133,6 @@ static void main_loop() {
             // Pulse glow
             float pulse = 0.7f + 0.3f * sinf(t * 5.0f + pu.spawnTime);
             glUniform3f(mu.tint, puColor.x * pulse, puColor.y * pulse, puColor.z * pulse);
-            glUniform1f(mu.opacity, 0.85f);
-            glBindVertexArray(s.debrisCube.vao);
             glDrawElements(GL_TRIANGLES, s.debrisCube.indexCount, GL_UNSIGNED_INT, nullptr);
         }
         glUniform1f(mu.opacity, 1.0f);
@@ -2068,54 +2140,35 @@ static void main_loop() {
 
     // -- Scorch marks on ground --
     if (!s.scorchMarks.empty() && s.scorchVAO) {
+        glDepthMask(GL_FALSE);
         glUniform1i(mu.objType, 3);
         glUniform1i(mu.hasAlbedo, 0);
         glUniform1f(mu.enableSwirl, 0.0f);
+        glUniform3f(mu.tint, 0.3f, 0.3f, 0.25f); // dark scorch
+        glUniform1f(mu.opacity, 0.7f);
+        glBindVertexArray(s.scorchVAO);
         for (const auto& sm : s.scorchMarks) {
-            float sy = getTerrainHeight(sm.pos.x, sm.pos.z) + 0.02f;
+            float sy = getTerrainHeight(sm.pos.x, sm.pos.z) + 0.03f;
             glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(sm.pos.x, sy, sm.pos.z));
             model = glm::scale(model, glm::vec3(sm.radius, 1.0f, sm.radius));
             glm::mat3 nm = normalMat3(model);
             glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
             glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glUniform3f(mu.tint, 0.3f, 0.3f, 0.25f); // dark scorch
-            glUniform1f(mu.opacity, 0.7f);
-            glBindVertexArray(s.scorchVAO);
             glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
         }
         glUniform1f(mu.opacity, 1.0f);
+        glDepthMask(GL_TRUE);
     }
 
     // (The path is shown on the minimap and via ground scorch marks; no 3D
     //  ghost cones — they read as multiple tornadoes and confuse the motion.)
-
-    // -- Tornado mesh (swirl enabled, semi-transparent) --
-    {
-        float tornadoTerrainY = getTerrainHeight(s.tornadoPos.x, s.tornadoPos.y);
-        glm::mat4 model = glm::translate(glm::mat4(1.0f),
-                              glm::vec3(s.tornadoPos.x, tornadoTerrainY, s.tornadoPos.y));
-        model = glm::scale(model, glm::vec3(s.tornadoScale, s.tornadoScale, s.tornadoScale));
-        glm::mat3 nm = normalMat3(model);
-        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-        glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-        glUniform1f(mu.enableSwirl, 1.0f);
-        // Darker, angrier funnel as the EF scale climbs (EF0 pale grey → EF5 near-black)
-        float ef = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
-        glm::vec3 tornadoTint = glm::mix(glm::vec3(0.8f, 0.8f, 0.9f),
-                                         glm::vec3(0.28f, 0.26f, 0.34f), ef);
-        glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint));
-        glUniform1f(mu.opacity, 0.7f + 0.2f * ef); // denser at high EF
-        glUniform1i(mu.objType, 0);
-        glUniform1i(mu.hasAlbedo, 0);
-        glBindVertexArray(s.tornadoVAO);
-        glDrawElements(GL_TRIANGLES, s.tornadoIndexCount, GL_UNSIGNED_INT, nullptr);
-    }
 
     // -- 3D debris pieces --
     if (!s.debrisPieces.empty() && s.debrisCube.vao) {
         glUniform1i(mu.objType, 5);
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
+        glBindVertexArray(s.debrisCube.vao);
 
         for (const auto& d : s.debrisPieces) {
             glm::mat4 model = glm::translate(glm::mat4(1.0f), d.pos);
@@ -2134,9 +2187,45 @@ static void main_loop() {
             float alpha = glm::clamp(d.life / 1.0f, 0.0f, 1.0f);
             glUniform1f(mu.opacity, alpha);
 
-            glBindVertexArray(s.debrisCube.vao);
             glDrawElements(GL_TRIANGLES, s.debrisCube.indexCount, GL_UNSIGNED_INT, nullptr);
         }
+    }
+
+    // -- Tornado mesh (swirl enabled, semi-transparent, skin-aware) --
+    {
+        static const glm::vec3 SKIN_FUNNEL_LOW[5] = {
+            {0.80f, 0.80f, 0.90f}, // 0: classic storm
+            {1.00f, 0.50f, 0.16f}, // 1: firestorm
+            {0.72f, 0.94f, 1.00f}, // 2: blizzard
+            {0.82f, 0.44f, 1.00f}, // 3: plasma
+            {1.00f, 0.88f, 0.35f}, // 4: solar gold
+        };
+        static const glm::vec3 SKIN_FUNNEL_HIGH[5] = {
+            {0.28f, 0.26f, 0.34f},
+            {0.62f, 0.14f, 0.05f},
+            {0.20f, 0.50f, 0.82f},
+            {0.34f, 0.12f, 0.65f},
+            {0.65f, 0.42f, 0.08f},
+        };
+        int sk = std::clamp(g_tornadoSkin, 0, 4);
+        float tornadoTerrainY = getTerrainHeight(s.tornadoPos.x, s.tornadoPos.y);
+        glm::mat4 model = glm::translate(glm::mat4(1.0f),
+                              glm::vec3(s.tornadoPos.x, tornadoTerrainY, s.tornadoPos.y));
+        model = glm::scale(model, glm::vec3(s.tornadoScale, s.tornadoScale, s.tornadoScale));
+        glm::mat3 nm = normalMat3(model);
+        glDepthMask(GL_FALSE);
+        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
+        glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
+        glUniform1f(mu.enableSwirl, 1.0f);
+        float ef = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
+        glm::vec3 tornadoTint = glm::mix(SKIN_FUNNEL_LOW[sk], SKIN_FUNNEL_HIGH[sk], ef);
+        glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint));
+        glUniform1f(mu.opacity, 0.7f + 0.2f * ef); // denser at high EF
+        glUniform1i(mu.objType, 0);
+        glUniform1i(mu.hasAlbedo, 0);
+        glBindVertexArray(s.tornadoVAO);
+        glDrawElements(GL_TRIANGLES, s.tornadoIndexCount, GL_UNSIGNED_INT, nullptr);
+        glDepthMask(GL_TRUE);
     }
 
     // ════════════════════════════════
@@ -2195,6 +2284,7 @@ static void main_loop() {
 #endif
 
     glBindVertexArray(s.particleVAO);
+    glDepthMask(GL_FALSE);
 
     int innerDraw = std::min(INNER_PARTICLES, g_activeParticles);
     int outerDraw = std::max(0, g_activeParticles - INNER_PARTICLES);
@@ -2203,13 +2293,31 @@ static void main_loop() {
     float efp = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
     float efDark = 1.0f - 0.35f * efp;
 
+    static const glm::vec3 SKIN_PARTICLE_INNER[5] = {
+        {0.25f, 0.22f, 0.20f}, // 0: classic dust
+        {0.55f, 0.18f, 0.06f}, // 1: fire embers
+        {0.35f, 0.55f, 0.72f}, // 2: arctic frost
+        {0.38f, 0.18f, 0.58f}, // 3: plasma
+        {0.52f, 0.38f, 0.10f}, // 4: solar gold
+    };
+    static const glm::vec3 SKIN_PARTICLE_OUTER[5] = {
+        {0.50f, 0.45f, 0.35f},
+        {0.95f, 0.48f, 0.14f},
+        {0.75f, 0.92f, 1.00f},
+        {0.72f, 0.45f, 1.00f},
+        {0.95f, 0.78f, 0.28f},
+    };
+    int sk = std::clamp(g_tornadoSkin, 0, 4);
+    glm::vec3 inCol  = SKIN_PARTICLE_INNER[sk] * efDark;
+    glm::vec3 outCol = SKIN_PARTICLE_OUTER[sk] * efDark;
+
     // inner (dense dark dust)
-    glUniform3f(pu.color, 0.25f * efDark, 0.22f * efDark, 0.2f * efDark);
+    glUniform3fv(pu.color, 1, glm::value_ptr(inCol));
     glUniform1f(pu.pointScale, 1.5f);
     if (innerDraw > 0) glDrawArrays(GL_POINTS, 0, innerDraw);
 
     // outer (lighter debris)
-    glUniform3f(pu.color, 0.5f * efDark, 0.45f * efDark, 0.35f * efDark);
+    glUniform3fv(pu.color, 1, glm::value_ptr(outCol));
     glUniform1f(pu.pointScale, 2.0f);
     if (outerDraw > 0) glDrawArrays(GL_POINTS, INNER_PARTICLES, outerDraw);
 
@@ -2238,6 +2346,8 @@ static void main_loop() {
         glDrawArrays(GL_POINTS, 0, rainDraw);
         glBindVertexArray(0);
     }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 
     // ════════════════════════════════
     // HUD — score, wave, power-ups, minimap, overlays (none in the menu)
@@ -2637,7 +2747,7 @@ static void main_loop() {
             drawEndStats(0.10f);
 
             snprintf(buf, sizeof(buf), tr(S_MAX_AND_BEST),
-                     s.tornadoScale, getHighScore());
+                     s.tornadoScale, std::max(s.bestScore, getHighScore()));
             centerLine(buf, -0.07f, smCW * 0.8f, smCH * 0.8f, glm::vec3(1.0f, 0.7f, 0.3f));
 
             if (s.victoryTimer > 1.5f) {
@@ -2670,7 +2780,7 @@ static void main_loop() {
             drawEndStats(0.10f);
 
             snprintf(buf, sizeof(buf), tr(S_WAVE_REACHED),
-                     s.wave.number, TOTAL_WAVES, getHighScore());
+                     s.wave.number, TOTAL_WAVES, std::max(s.bestScore, getHighScore()));
             centerLine(buf, -0.07f, smCW * 0.8f, smCH * 0.8f, glm::vec3(0.7f, 0.85f, 1.0f));
 
             if (s.victoryTimer > 1.5f) {
@@ -2717,9 +2827,11 @@ static void main_loop() {
     }
 
 #ifndef PLATFORM_EMSCRIPTEN
-    // Desktop build: E = endless after victory, R = restart on the end screens.
+    // Desktop build: E = endless after victory, R = restart on the end screens,
+    // SPACE = snap camera to tornado, V = toggle camera follow.
     // (The web page drives these from JavaScript and its own buttons.)
     if (glfwGetKey(s.window, GLFW_KEY_E) == GLFW_PRESS) continueEndless();
+    if (glfwGetKey(s.window, GLFW_KEY_SPACE) == GLFW_PRESS) snapCameraToTornado();
     if ((s.gamePhase == GamePhase::VICTORY || s.gamePhase == GamePhase::GAME_OVER) &&
         glfwGetKey(s.window, GLFW_KEY_R) == GLFW_PRESS)
         resetRun(currentMode());
@@ -2775,6 +2887,7 @@ int main() {
     if (!window) { glfwTerminate(); return -1; }
     glfwMakeContextCurrent(window);
     glfwSetCursorPosCallback(window, cursorPosCallback);
+    glfwSetScrollCallback(window, scrollCallback);
     app.window = window;
 
 #ifndef PLATFORM_EMSCRIPTEN
