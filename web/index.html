@@ -48,25 +48,55 @@
     <script type="application/ld+json">
     {
         "@context": "https://schema.org",
-        "@type": "VideoGame",
-        "name": "Tornada 3D",
-        "alternateName": "Tornado 3D",
-        "url": "https://tornado.micutu.com/",
-        "image": "https://tornado.micutu.com/og-image.jpg",
-        "screenshot": [
-            "https://tornado.micutu.com/screenshots/gameplay-wide.webp",
-            "https://tornado.micutu.com/screenshots/menu-wide.webp"
-        ],
-        "description": "Controlează o tornadă și distruge case, mașini, copaci și animale într-o lume 3D infinită. 10 valuri, Time Attack, power-up-uri și clasament global.",
-        "inLanguage": ["ro", "en"],
-        "genre": ["Arcade", "Acțiune", "Simulare"],
-        "gamePlatform": ["Web browser", "Desktop", "Mobile"],
-        "applicationCategory": "GameApplication",
-        "operatingSystem": "Orice browser cu WebGL 2",
-        "playMode": "SinglePlayer",
-        "isAccessibleForFree": true,
-        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RON" },
-        "author": { "@type": "Person", "name": "Alexandru2984", "url": "https://github.com/Alexandru2984" }
+        "@graph": [
+            {
+                "@type": "VideoGame",
+                "name": "Tornada 3D",
+                "alternateName": "Tornado 3D",
+                "url": "https://tornado.micutu.com/",
+                "image": "https://tornado.micutu.com/og-image.jpg",
+                "screenshot": [
+                    "https://tornado.micutu.com/screenshots/gameplay-wide.webp",
+                    "https://tornado.micutu.com/screenshots/menu-wide.webp",
+                    "https://tornado.micutu.com/screenshots/menu-narrow.webp"
+                ],
+                "description": "Controlează o tornadă și distruge case, mașini, copaci și animale într-o lume 3D infinită. 10 valuri, Time Attack, provocarea zilei, power-up-uri și clasament global.",
+                "inLanguage": ["ro", "en"],
+                "genre": ["Arcade", "Acțiune", "Simulare"],
+                "gamePlatform": ["Web browser", "Desktop", "Mobile"],
+                "applicationCategory": "GameApplication",
+                "operatingSystem": "Orice browser cu WebGL 2",
+                "playMode": "SinglePlayer",
+                "isAccessibleForFree": true,
+                "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RON" },
+                "author": { "@type": "Person", "name": "Alexandru2984", "url": "https://github.com/Alexandru2984" }
+            },
+            {
+                "@type": "FAQPage",
+                "mainEntity": [
+                    {
+                        "@type": "Question",
+                        "name": "Este gratuit?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Da. Jocul este gratuit, fără reclame și fără cont." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "De ce nu pornește jocul?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Jocul are nevoie de WebGL 2, disponibil în versiunile recente de Chrome, Edge, Firefox și Safari. Dacă accelerarea hardware este dezactivată în browser, activeaz-o și reîncarcă pagina." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Ce date salvați?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Nu folosim cookie-uri. Setările, scorurile locale, statisticile și realizările rămân în browserul tău. În clasamentul global ajung doar numele pe care îl alegi, scorul și statisticile rundei." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Cum îmi păstrez numele pe alt dispozitiv?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Primul scor trimis cu un nume îl rezervă pentru dispozitivul tău. În Setări găsești codul de profil, pe care îl poți importa pe alt dispozitiv." }
+                    }
+                ]
+            }
+        ]
     }
     </script>
 </head>
@@ -94,6 +124,7 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4M8 14h2M14 14h2M8 17h2"/></symbol>
     <symbol id="i-tornado" viewBox="0 0 24 24"><path d="M3 5h18M5 9h13M8 13h9M10 17h5M12 21h1.5"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
 </svg>
 
 <div id="stage">
@@ -112,6 +143,9 @@
 <header id="hud" class="hud" hidden>
     <button class="icon-btn" id="btn-pause" type="button" aria-label="Pauză (P)" title="Pauză (P)">
         <svg class="icon"><use href="#i-pause"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-camera" type="button" aria-label="Centrare pe tornadă (Space)" title="Centrare pe tornadă (Space)">
+        <svg class="icon"><use href="#i-target"/></svg>
     </button>
     <div class="hud-spacer"></div>
     <button class="icon-btn" id="btn-sound" type="button" aria-label="Sunet (M)" title="Sunet (M)" aria-pressed="true">
@@ -283,6 +317,7 @@
         <button class="btn btn-primary" id="btn-again" type="button"><svg class="icon"><use href="#i-restart"/></svg> Joacă din nou</button>
         <button class="btn" id="btn-endless" type="button" hidden><svg class="icon"><use href="#i-infinity"/></svg> Mod infinit</button>
         <button class="btn" id="btn-share" type="button"><svg class="icon"><use href="#i-share"/></svg> Distribuie</button>
+        <button class="btn" id="btn-card" type="button"><svg class="icon"><use href="#i-download"/></svg> Card scor</button>
         <button class="btn btn-ghost" id="btn-end-menu" type="button"><svg class="icon"><use href="#i-home"/></svg> Meniu</button>
     </div>
 </dialog>
@@ -334,9 +369,21 @@
     </div>
     <p class="hint" id="profile-since"></p>
     <dl class="stat-grid" id="profile-stats"></dl>
+    <div class="skin-box">
+        <div class="ach-head">
+            <h3>Stil tornadă</h3>
+            <span class="muted" id="skin-hint"></span>
+        </div>
+        <div class="skin-grid" id="profile-skins" role="radiogroup" aria-label="Stil tornadă"></div>
+    </div>
     <div class="ach-head">
         <h3>Realizări</h3>
         <span class="muted" id="ach-count"></span>
+    </div>
+    <div class="segmented small ach-filter" role="radiogroup" aria-label="Filtru realizări" data-ach-filter>
+        <button type="button" role="radio" data-value="all" aria-checked="true">Toate</button>
+        <button type="button" role="radio" data-value="done" aria-checked="false">Deblocate</button>
+        <button type="button" role="radio" data-value="todo" aria-checked="false">Blocate</button>
     </div>
     <ul class="ach-list" id="ach-list"></ul>
     <p class="hint">Statisticile și realizările sunt păstrate doar pe acest dispozitiv.</p>
@@ -374,11 +421,16 @@
             </div>
         </div>
         <div class="setting">
+            <div class="field-label" id="skin-label">Stil tornadă</div>
+            <div class="skin-grid" id="settings-skins" role="radiogroup" aria-labelledby="skin-label"></div>
+        </div>
+        <div class="setting">
             <label class="field-label" for="set-volume">Volum <output id="volume-out" for="set-volume"></output></label>
             <input type="range" id="set-volume" min="0" max="100" step="5">
         </div>
         <label class="toggle"><input type="checkbox" id="set-sound"><span>Sunet</span></label>
         <label class="toggle"><input type="checkbox" id="set-haptics"><span>Vibrații</span></label>
+        <label class="toggle"><input type="checkbox" id="set-camera-follow"><span>Cameră automată <small class="muted">urmărește tornada automat (V)</small></span></label>
         <label class="toggle"><input type="checkbox" id="set-motion"><span>Mișcare redusă <small class="muted">fără tremurul camerei, fulgere atenuate</small></span></label>
         <label class="toggle"><input type="checkbox" id="set-fps"><span>Afișează FPS</span></label>
         <div class="setting">
@@ -412,11 +464,13 @@
             <li><kbd>Mouse</kbd> ghidează tornada</li>
             <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / săgeți mișcă camera</li>
             <li><kbd>Click dreapta</kbd> + drag rotește privirea</li>
+            <li>Space centrează camera · V cameră automată · Rotița apropie/depărtează</li>
             <li><kbd>P</kbd> pauză · <kbd>M</kbd> sunet · <kbd>F</kbd> ecran complet · <kbd>R</kbd> restart · <kbd>C</kbd> distribuie</li>
         </ul>
         <ul class="keys only-touch">
             <li>Degetul stâng — joystick de mișcare</li>
             <li>Degetul drept — rotește privirea și ghidează tornada</li>
+            <li>Dublu-tap în dreapta — centrează camera pe tornadă</li>
             <li>Butoanele de sus — pauză, sunet, ecran complet, clasament, setări</li>
             <li>Pe iPhone/iPad: <b>Distribuie → Adaugă pe ecranul principal</b> pentru ecran complet</li>
         </ul>

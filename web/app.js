@@ -15,8 +15,15 @@
     var STAT = {
         SCORE: 0, WAVE: 1, HOUSES: 2, TREES: 3, PROPS: 4, ANIMALS: 5, VEHICLES: 6,
         BIRDS: 7, MAX_COMBO: 8, RUN_TIME: 9, MODE: 10, DIFFICULTY: 11, ENDLESS: 12,
-        DESTROYED: 13, PHASE: 14, TORNADO_X10: 15
+        DESTROYED: 13, PHASE: 14, TORNADO_X10: 15, EF_SCALE: 16
     };
+    var SKINS = [
+        { id: 0, name: 'Furtună', req: 0 },
+        { id: 1, name: 'Foc', req: 3 },
+        { id: 2, name: 'Gheață', req: 7 },
+        { id: 3, name: 'Plasmă', req: 12 },
+        { id: 4, name: 'Aur', req: 18 }
+    ];
     var PHASE = { PLAYING: 0, ANNOUNCE: 1, VICTORY: 2, GAME_OVER: 3, MENU: 4 };
     var OUTCOME = { VICTORY: 0, GAME_OVER: 1, TIME_UP: 2 };
     var MODES = ['classic', 'timeattack', 'daily'];          // = RunMode in src/web_bridge.h
@@ -81,7 +88,8 @@
     // ── Settings ──────────────────────────────────────────────────────
     var defaults = {
         quality: 'auto', volume: 0.8, muted: false, haptics: true,
-        reducedMotion: PREFERS_REDUCED, fps: false, difficulty: 1, lang: 'auto'
+        reducedMotion: PREFERS_REDUCED, fps: false, difficulty: 1, lang: 'auto',
+        skin: 0, cameraFollow: false
     };
     var settings = (function () {
         var s = store.get(KEYS.settings, {}) || {};
@@ -90,6 +98,8 @@
         if (out.quality !== 'auto' && [0, 1, 2].indexOf(out.quality) < 0) out.quality = 'auto';
         if ([0, 1, 2].indexOf(out.difficulty) < 0) out.difficulty = 1;
         if (['auto', 'ro', 'en'].indexOf(out.lang) < 0) out.lang = 'auto';
+        if ([0, 1, 2, 3, 4].indexOf(out.skin) < 0) out.skin = 0;
+        out.cameraFollow = !!out.cameraFollow;
         out.volume = clamp(+out.volume || 0, 0, 1);
         return out;
     })();
@@ -110,6 +120,7 @@
     var DYNAMIC = '#load-text, #global-stats, #build-label, #btn-lang, #error-title, #error-text, #daily-sub, ' +
                   '#end-title, #end-sub, #end-score, #end-stats, #end-unlocks, #submit-status, #btn-submit, ' +
                   '#scores-body, #scores-status, #profile-since, #profile-stats, #ach-list, #ach-count, ' +
+                  '#profile-skins, #settings-skins, #skin-hint, ' +
                   '#fps, #volume-out, #toasts, #btn-pause, #btn-fullscreen';
     var I18N_ATTRS = ['aria-label', 'title', 'placeholder'];
     var originals = new WeakMap();        // text node -> Romanian text, element -> {attr: text}
@@ -309,6 +320,8 @@
         applyAudio();
         call('set_difficulty', settings.difficulty);
         call('set_reduced_motion', settings.reducedMotion ? 1 : 0);
+        call('set_camera_follow', settings.cameraFollow ? 1 : 0);
+        applySkin();
         $('#fps').hidden = !settings.fps;
         syncSettingsUi();
     }
@@ -363,6 +376,8 @@
             case 'KeyF': toggleFullscreen(); break;
             case 'KeyC': share(); break;
             case 'KeyR': restartPressed(); break;
+            case 'Space': e.preventDefault(); call('snap_camera_to_tornado'); break;
+            case 'KeyV': toggleCameraFollow(); break;
             default: break;
         }
     }
@@ -460,9 +475,16 @@
     function togglePause() { if (state.paused) resume(); else pause(); }
 
     document.addEventListener('visibilitychange', function () {
-        if (document.hidden) pause();
-        else if (state.inRun && !state.paused) requestWakeLock();
+        var a = window._tornadoAudio;
+        if (document.hidden) {
+            pause();
+            if (a && a.ctx && a.ctx.state === 'running') a.ctx.suspend().catch(function () {});
+        } else {
+            if (a && a.ctx && a.ctx.state === 'suspended' && g_audioUnlocked()) a.ctx.resume().catch(function () {});
+            if (state.inRun && !state.paused) requestWakeLock();
+        }
     });
+    function g_audioUnlocked() { return !!(window._tornadoAudio && window._tornadoAudio.ctx); }
     window.addEventListener('blur', function () { if (state.ready) pause(); });
 
     // ── Wake lock (keep the phone screen on while playing) ────────────
@@ -594,24 +616,38 @@
             animals: stat(STAT.ANIMALS), vehicles: stat(STAT.VEHICLES), birds: stat(STAT.BIRDS),
             maxCombo: stat(STAT.MAX_COMBO), time: stat(STAT.RUN_TIME),
             mode: stat(STAT.MODE), difficulty: stat(STAT.DIFFICULTY), endless: stat(STAT.ENDLESS),
-            destroyed: stat(STAT.DESTROYED), tornado: stat(STAT.TORNADO_X10) / 10
+            destroyed: stat(STAT.DESTROYED), tornado: stat(STAT.TORNADO_X10) / 10,
+            efScale: stat(STAT.EF_SCALE)
         };
     }
 
     // Local history: top 20 across modes; returns true for a new best on this board.
+    // If the same run continues into endless mode after victory, update its entry
+    // rather than adding a duplicate row for the same run.
     function saveLocal(st) {
         if (st.score <= 0) return false;
         var list = store.get(KEYS.scores, []);
         if (!Array.isArray(list)) list = [];
-        var board = list.filter(function (x) {
-            return (x.mode || 0) === st.mode && (x.difficulty == null ? 1 : x.difficulty) === st.difficulty &&
+        var run = state.run;
+        var prevIdx = -1;
+        if (run && run.localId) {
+            for (var i = 0; i < list.length; i++) {
+                if (list[i].rid === run.localId) { prevIdx = i; break; }
+            }
+        }
+        var board = list.filter(function (x, idx) {
+            return idx !== prevIdx && (x.mode || 0) === st.mode &&
+                   (x.difficulty == null ? 1 : x.difficulty) === st.difficulty &&
                    (st.mode !== DAILY || x.day === st.day);
         });
         var best = board.reduce(function (m, x) { return Math.max(m, x.score | 0); }, 0);
+        var rid = (run && run.localId) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+        if (run) run.localId = rid;
         var entry = { score: st.score, wave: st.wave, mode: st.mode, difficulty: st.difficulty,
-                      date: new Date().toISOString().slice(0, 10) };
+                      date: new Date().toISOString().slice(0, 10), rid: rid };
         if (st.mode === DAILY) entry.day = st.day;
-        list.push(entry);
+        if (prevIdx >= 0) list[prevIdx] = entry;
+        else list.push(entry);
         list.sort(function (a, b) { return b.score - a.score; });
         store.set(KEYS.scores, list.slice(0, 20));
         return st.score > best;
@@ -772,6 +808,70 @@
         return h ? h + ' h ' + m + ' min' : m + ' min';
     }
 
+    var achFilter = 'all';
+
+    function unlockedAchievementCount(p) {
+        p = p || loadProfile();
+        return ACHIEVEMENTS.reduce(function (n, a) { return n + (p.unlocked[a.id] ? 1 : 0); }, 0);
+    }
+
+    function applySkin() {
+        var have = unlockedAchievementCount();
+        var s = SKINS[settings.skin] || SKINS[0];
+        if (have < s.req) settings.skin = 0;
+        call('set_tornado_skin', settings.skin);
+    }
+
+    function renderSkins() {
+        var have = unlockedAchievementCount();
+        var nextLocked = null;
+        ['#profile-skins', '#settings-skins'].forEach(function (sel) {
+            var box = $(sel);
+            if (!box) return;
+            box.textContent = '';
+            SKINS.forEach(function (sk) {
+                var unlocked = have >= sk.req;
+                if (!unlocked && !nextLocked) nextLocked = sk;
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'skin-btn' + (unlocked ? '' : ' locked');
+                btn.setAttribute('role', 'radio');
+                btn.setAttribute('aria-checked', String(settings.skin === sk.id));
+                var label = t(sk.name);
+                if (!unlocked) {
+                    btn.title = t('Deblocat la {n} realizări ({have}/{n})', { n: sk.req, have: have });
+                }
+                var sw = document.createElement('span');
+                sw.className = 'skin-swatch s' + sk.id;
+                sw.setAttribute('aria-hidden', 'true');
+                btn.appendChild(sw);
+                var txt = document.createElement('span');
+                txt.textContent = label;
+                btn.appendChild(txt);
+                if (!unlocked) btn.appendChild(svgIcon('i-lock'));
+                btn.addEventListener('click', function () {
+                    if (!unlocked) {
+                        toast(t('Mai ai nevoie de {n} realizări pentru stilul „{skin}”',
+                                { n: sk.req - have, skin: t(sk.name) }));
+                        return;
+                    }
+                    settings.skin = sk.id;
+                    saveSettings();
+                    applySkin();
+                    renderSkins();
+                    toast(t('Stilul „{skin}” este activ', { skin: t(sk.name) }));
+                });
+                box.appendChild(btn);
+            });
+        });
+        var hint = $('#skin-hint');
+        if (hint) {
+            hint.textContent = nextLocked
+                ? t('Deblocat la {n} realizări ({have}/{n})', { n: nextLocked.req, have: have })
+                : '';
+        }
+    }
+
     function renderProfile() {
         var p = loadProfile();
         var name = playerName();
@@ -796,12 +896,16 @@
             box.appendChild(dt); box.appendChild(dd); grid.appendChild(box);
         });
 
+        renderSkins();
+
         var list = $('#ach-list');
         list.textContent = '';
         var done = 0;
         ACHIEVEMENTS.forEach(function (a) {
             var when = p.unlocked[a.id];
             if (when) done++;
+            if (achFilter === 'done' && !when) return;
+            if (achFilter === 'todo' && when) return;
             var li = document.createElement('li');
             li.className = 'ach' + (when ? ' done' : '');
             li.appendChild(svgIcon(when ? 'i-medal' : 'i-lock'));
@@ -872,10 +976,12 @@
         $('#end-score').textContent = fmt(st.score);
         $('#end-record').hidden = !record;
 
+        var pace = st.time > 0 ? Math.round(st.score / st.time) : st.score;
         var items = [
             ['Case', st.houses], ['Copaci', st.trees], ['Mașini', st.vehicles],
             ['Animale', st.animals], ['Păsări', st.birds], ['Altele', st.props],
-            ['Combo max', '×' + st.maxCombo], ['Timp', fmtTime(st.time)]
+            ['Combo max', '×' + st.maxCombo], ['Timp', fmtTime(st.time)],
+            ['Ritm', t('{n} pct/s', { n: fmt(pace) })], ['Scară EF', 'EF' + (st.efScale | 0)]
         ];
         var grid = $('#end-stats');
         grid.textContent = '';
@@ -974,6 +1080,8 @@
     $('#btn-again').addEventListener('click', function () { startRun(state.mode); });
     $('#btn-end-menu').addEventListener('click', backToMenu);
     $('#btn-endless').addEventListener('click', function () {
+        var typed = cleanNameInput($('#end-name'));
+        if (typed && NAME_RE.test(typed)) setPlayerName(typed);
         if (call('continue_endless')) {
             delete $('#dlg-end').dataset.autoPaused;
             closeDialog('dlg-end');
@@ -983,6 +1091,92 @@
         }
     });
     $('#btn-share').addEventListener('click', share);
+    $('#btn-card').addEventListener('click', downloadScoreCard);
+
+    function downloadScoreCard() {
+        var st = state.lastEnd;
+        if (!st) return;
+        var W = 1200, H = 630;
+        var c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        var ctx = c.getContext('2d');
+        if (!ctx) return;
+
+        // Background gradient
+        var bg = ctx.createRadialGradient(W * 0.78, H * 0.3, 40, W * 0.6, H * 0.5, W * 0.9);
+        bg.addColorStop(0, '#233f78');
+        bg.addColorStop(0.5, '#0f1932');
+        bg.addColorStop(1, '#070b17');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, W, H);
+
+        // Stylized tornado funnel bars on the right
+        var bars = [[820, 110, 290], [855, 175, 220], [888, 240, 160], [920, 305, 105], [945, 370, 62], [964, 430, 28]];
+        ctx.strokeStyle = 'rgba(92, 200, 255, 0.32)';
+        ctx.lineWidth = 22;
+        ctx.lineCap = 'round';
+        bars.forEach(function (b) {
+            ctx.beginPath();
+            ctx.moveTo(b[0], b[1]);
+            ctx.lineTo(b[0] + b[2], b[1]);
+            ctx.stroke();
+        });
+
+        // Header brand + board
+        ctx.fillStyle = '#5cc8ff';
+        ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+        ctx.fillText(t('Tornada 3D') + ' · ' + boardLabel(st.mode, st.difficulty, st.day), 72, 86);
+
+        // Player name + score
+        var who = cleanNameInput($('#end-name')) || playerName() || t('ANONIM');
+        ctx.fillStyle = '#9aabcc';
+        ctx.font = '600 26px system-ui, -apple-system, sans-serif';
+        ctx.fillText(who, 72, 134);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '800 104px system-ui, -apple-system, sans-serif';
+        ctx.fillText(fmt(st.score) + ' ' + t('puncte'), 72, 240);
+
+        // Stats grid (2 rows x 4 columns)
+        var pace = st.time > 0 ? Math.round(st.score / st.time) : st.score;
+        var cells = [
+            [t('Case'), fmt(st.houses)], [t('Copaci'), fmt(st.trees)],
+            [t('Mașini'), fmt(st.vehicles)], [t('Animale'), fmt(st.animals)],
+            [t('Combo max'), '×' + st.maxCombo], [t('Timp'), fmtTime(st.time)],
+            [t('Ritm'), t('{n} pct/s', { n: fmt(pace) })], [t('Scară EF'), 'EF' + (st.efScale | 0)]
+        ];
+        cells.forEach(function (cell, i) {
+            var col = i % 4, row = (i / 4) | 0;
+            var x = 72 + col * 186, y = 290 + row * 110;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+            ctx.strokeStyle = 'rgba(150, 190, 255, 0.22)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(x, y, 170, 92, 14);
+            else ctx.rect(x, y, 170, 92);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#9aabcc';
+            ctx.font = '600 18px system-ui, -apple-system, sans-serif';
+            ctx.fillText(cell[0].toUpperCase(), x + 16, y + 32);
+            ctx.fillStyle = '#e9effc';
+            ctx.font = '700 30px system-ui, -apple-system, sans-serif';
+            ctx.fillText(String(cell[1]), x + 16, y + 72);
+        });
+
+        ctx.fillStyle = '#5cc8ff';
+        ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+        ctx.fillText('tornado.micutu.com', 72, 574);
+
+        var a = document.createElement('a');
+        a.download = 'tornada3d-' + (st.score | 0) + '.png';
+        a.href = c.toDataURL('image/png');
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        toast(t('Cardul cu scorul a fost salvat'));
+    }
 
     function boardLabel(mode, diff, day) {
         if (mode === DAILY) return t(MODE_LABELS[mode]) + ' · ' + fmtDay(day || utcDay());
@@ -1159,10 +1353,12 @@
         $('#set-sound').checked = !settings.muted;
         $('#set-haptics').checked = settings.haptics;
         $('#set-haptics').closest('.toggle').hidden = !navigator.vibrate;
+        $('#set-camera-follow').checked = settings.cameraFollow;
         $('#set-motion').checked = settings.reducedMotion;
         $('#set-fps').checked = settings.fps;
         $('#set-name').value = playerName();
         $('#profile-code').value = playerKey();
+        renderSkins();
     }
     $all('[data-setting]').forEach(function (group) {
         group.addEventListener('click', function (e) {
@@ -1190,6 +1386,28 @@
     });
     $('#set-sound').addEventListener('change', function () { settings.muted = !this.checked; applyAudio(); saveSettings(); });
     $('#set-haptics').addEventListener('change', function () { settings.haptics = this.checked; saveSettings(); });
+    $('#set-camera-follow').addEventListener('change', function () {
+        settings.cameraFollow = this.checked;
+        call('set_camera_follow', this.checked ? 1 : 0);
+        saveSettings();
+    });
+    function toggleCameraFollow() {
+        settings.cameraFollow = !settings.cameraFollow;
+        call('set_camera_follow', settings.cameraFollow ? 1 : 0);
+        saveSettings();
+        syncSettingsUi();
+        toast(t(settings.cameraFollow ? 'Cameră automată activată' : 'Cameră automată dezactivată'));
+    }
+    var achFilterBox = $('[data-ach-filter]');
+    if (achFilterBox) {
+        achFilterBox.addEventListener('click', function (e) {
+            var b = e.target.closest('button');
+            if (!b) return;
+            achFilter = b.dataset.value;
+            setSegmented(achFilterBox, achFilter);
+            renderProfile();
+        });
+    }
     $('#set-motion').addEventListener('change', function () {
         settings.reducedMotion = this.checked;
         call('set_reduced_motion', this.checked ? 1 : 0);
@@ -1237,6 +1455,7 @@
     $('#btn-settings').addEventListener('click', function () { syncSettingsUi(); showDialog('dlg-settings'); });
     $('#btn-hud-settings').addEventListener('click', function () { syncSettingsUi(); showDialog('dlg-settings'); });
     $('#btn-pause').addEventListener('click', togglePause);
+    $('#btn-camera').addEventListener('click', function () { call('snap_camera_to_tornado'); });
     $('#btn-sound').addEventListener('click', toggleMute);
     $('#btn-fullscreen').addEventListener('click', toggleFullscreen);
     $('#btn-resume').addEventListener('click', resume);
@@ -1253,7 +1472,7 @@
         var layer = $('#touch-layer');
         var base = $('#joy-base'), knob = $('#joy-knob'), dot = $('#look-dot');
         var R = 56;
-        var move = null, look = null;
+        var move = null, look = null, lastRightTap = 0;
         function pos(t) { var r = layer.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; }
         function place(el, p) { el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; el.style.display = 'block'; }
         function aim(p) {
@@ -1267,6 +1486,9 @@
                     move = { id: t.identifier, o: p };
                     place(base, p); place(knob, p);
                 } else if (p.x >= layer.clientWidth / 2 && look === null) {
+                    var now = Date.now();
+                    if (now - lastRightTap < 280) call('snap_camera_to_tornado');
+                    lastRightTap = now;
                     look = { id: t.identifier, last: p };
                     place(dot, p);
                     call('touch_set_look', 0, 0, 1);
@@ -1420,6 +1642,7 @@
         renderBuildLabel();
         renderDailyButton();
         if (state.loadText && !state.ready) $('#load-text').textContent = t(state.loadText[0], state.loadText[1]);
+        renderSkins();
         if ($('#dlg-profile').open) renderProfile();
         if ($('#dlg-scores').open) loadScores();
     }
