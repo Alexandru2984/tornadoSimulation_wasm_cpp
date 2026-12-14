@@ -1,92 +1,214 @@
 #version 330 core
-in vec2 vUV;
+in vec2 vNDC;
 out vec4 FragColor;
 
 uniform float uLightningFlash;
 uniform float uTime;
 uniform float uTimeOfDay;
-uniform float uWeather;   // 0 = clear, 1 = full storm
+uniform float uWeather;      // 0 = clear, 1 = full storm
+uniform float uEFScale;      // 0..5
+uniform vec3  uCamPos;
+uniform vec3  uCamForward;
+uniform vec3  uCamRight;
+uniform vec3  uCamUp;
+uniform float uTanHalfFov;
+uniform float uAspect;
+uniform vec2  uTornadoPos;
+uniform float uTornadoScale;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+    for (int i = 0; i < 4; ++i) {
+        v += a * vnoise(p);
+        p = rot * p * 2.03 + vec2(17.1, 31.7);
+        a *= 0.5;
+    }
+    return v;
+}
+
+vec3 acesToneMap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
 
 void main() {
-    float y = vUV.y;
+    vec3 rd = normalize(
+        uCamForward +
+        vNDC.x * uAspect * uTanHalfFov * uCamRight +
+        vNDC.y * uTanHalfFov * uCamUp
+    );
 
-    // Sun height for day/night
-    float sunHeight = sin((uTimeOfDay - 0.25) * 3.14159);
-    float dayBright = clamp(sunHeight, 0.0, 1.0);
-    float duskFactor = 1.0 - abs(sunHeight);
-    float isDusk = smoothstep(0.3, 0.8, duskFactor) * dayBright;
+    float sunAngle = (uTimeOfDay - 0.25) * 6.2831853;
+    vec3 sunDir = normalize(vec3(cos(sunAngle) * 0.72, sin(sunAngle), -0.45));
+    vec3 moonDir = normalize(vec3(-sunDir.x, max(-sunDir.y, 0.22), -sunDir.z));
 
-    // Night sky colors (storm)
-    vec3 nightTop     = vec3(0.01, 0.01, 0.03);
-    vec3 nightMid     = vec3(0.04, 0.04, 0.08);
-    vec3 nightHorizon = vec3(0.08, 0.06, 0.1);
+    float sunElev = sunDir.y;
+    float dayBright = smoothstep(-0.12, 0.25, sunElev);
+    float dusk = smoothstep(0.45, 0.0, abs(sunElev)) * smoothstep(-0.18, 0.06, sunElev);
+    float storm = clamp(uWeather, 0.0, 1.0);
+    float efNorm = clamp(uEFScale / 5.0, 0.0, 1.0);
 
-    // Day sky colors (stormy day)
-    vec3 dayTop     = vec3(0.15, 0.18, 0.35);
-    vec3 dayMid     = vec3(0.25, 0.3, 0.45);
-    vec3 dayHorizon = vec3(0.45, 0.42, 0.48);
+    // Base atmospheric palette (linear space)
+    vec3 clearZenith  = vec3(0.11, 0.27, 0.62);
+    vec3 clearHorizon = vec3(0.55, 0.68, 0.84);
 
-    // Sunset/sunrise colors
-    vec3 duskTop     = vec3(0.08, 0.06, 0.15);
-    vec3 duskMid     = vec3(0.35, 0.15, 0.12);
-    vec3 duskHorizon = vec3(0.65, 0.3, 0.15);
+    vec3 duskZenith   = vec3(0.08, 0.10, 0.22);
+    vec3 duskHorizon  = vec3(0.95, 0.40, 0.16);
 
-    // Blend based on time of day
-    vec3 topColor, midColor, horizonColor;
-    if (isDusk > 0.1) {
-        topColor     = mix(mix(nightTop, dayTop, dayBright), duskTop, isDusk);
-        midColor     = mix(mix(nightMid, dayMid, dayBright), duskMid, isDusk);
-        horizonColor = mix(mix(nightHorizon, dayHorizon, dayBright), duskHorizon, isDusk);
-    } else {
-        topColor     = mix(nightTop, dayTop, dayBright);
-        midColor     = mix(nightMid, dayMid, dayBright);
-        horizonColor = mix(nightHorizon, dayHorizon, dayBright);
+    vec3 nightZenith  = vec3(0.012, 0.018, 0.036);
+    vec3 nightHorizon = vec3(0.035, 0.048, 0.075);
+
+    // Storm supercell palette (brooding slate-indigo + dramatic severe-weather depth)
+    vec3 stormZenithDay  = mix(vec3(0.035, 0.048, 0.075), vec3(0.025, 0.048, 0.046), efNorm * 0.55);
+    vec3 stormHorizonDay = mix(vec3(0.18, 0.21, 0.25), vec3(0.16, 0.21, 0.19), efNorm * 0.45);
+    vec3 stormZenithNight = vec3(0.010, 0.014, 0.024);
+    vec3 stormHorizonNight = vec3(0.032, 0.042, 0.056);
+
+    vec3 zenith  = mix(nightZenith,  clearZenith,  dayBright);
+    vec3 horizon = mix(nightHorizon, clearHorizon, dayBright);
+    zenith  = mix(zenith,  duskZenith,  dusk * 0.85);
+    horizon = mix(horizon, duskHorizon, dusk * 0.85);
+
+    vec3 sZenith  = mix(stormZenithNight,  stormZenithDay,  dayBright);
+    vec3 sHorizon = mix(stormHorizonNight, stormHorizonDay, dayBright);
+    sHorizon = mix(sHorizon, vec3(0.45, 0.26, 0.16), dusk * 0.45);
+
+    zenith  = mix(zenith,  sZenith,  storm * 0.88);
+    horizon = mix(horizon, sHorizon, storm * 0.82);
+
+    float upT = clamp(rd.y, 0.0, 1.0);
+    vec3 sky = mix(horizon, zenith, pow(upT, 0.52));
+
+    // Below-horizon earth haze blend
+    if (rd.y < 0.0) {
+        vec3 groundMist = horizon * 0.48;
+        sky = mix(horizon, groundMist, clamp(-rd.y * 4.5, 0.0, 1.0));
     }
 
-    vec3 sky;
-    if (y > 0.5) {
-        sky = mix(midColor, topColor, (y - 0.5) * 2.0);
-    } else {
-        sky = mix(horizonColor, midColor, y * 2.0);
+    // Sun disk & Mie scatter glow
+    float sunDot = max(dot(rd, sunDir), 0.0);
+    float sunVis = (1.0 - storm * 0.78) * smoothstep(-0.08, 0.08, sunElev);
+    vec3 sunCol = mix(vec3(1.0, 0.46, 0.18), vec3(1.0, 0.92, 0.78), smoothstep(0.0, 0.42, sunElev));
+    float mieHalo = pow(sunDot, 7.0) * 0.32 + pow(sunDot, 64.0) * 0.55;
+    float sunDisk = smoothstep(0.9982, 0.9994, sunDot) * 2.4;
+    sky += sunCol * (mieHalo + sunDisk) * sunVis;
+
+    // Moon & subtle stars at night
+    float nightVis = 1.0 - smoothstep(-0.18, 0.06, sunElev);
+    if (nightVis > 0.01 && rd.y > 0.0) {
+        float moonDot = max(dot(rd, moonDir), 0.0);
+        float moonVis = nightVis * (1.0 - storm * 0.65);
+        sky += vec3(0.48, 0.58, 0.78) * (pow(moonDot, 18.0) * 0.16 + smoothstep(0.9988, 0.9995, moonDot) * 0.9) * moonVis;
+
+        // Sharp spherical-projected starfield
+        vec2 starUV = rd.xz / (rd.y + 0.35) * 140.0;
+        vec2 cell = floor(starUV);
+        vec2 local = fract(starUV) - 0.5;
+        float rnd = hash21(cell);
+        if (rnd > 0.992) {
+            float d = length(local);
+            float twinkle = 0.65 + 0.35 * sin(uTime * 3.0 + rnd * 90.0);
+            float star = smoothstep(0.22, 0.02, d) * twinkle * smoothstep(0.04, 0.28, rd.y);
+            sky += vec3(0.75, 0.84, 1.0) * star * nightVis * (1.0 - storm * 0.85);
+        }
     }
 
-    // Clear-sky blue takes over during calm daytime weather
-    vec3 clearSky = mix(vec3(0.6, 0.72, 0.92), vec3(0.2, 0.42, 0.78), y);
-    sky = mix(sky, clearSky, (1.0 - uWeather) * dayBright * 0.85);
+    // 3D plane-projected storm cloud layers + overhead rotating supercell mesocyclone
+    if (rd.y > 0.008) {
+        // High anvil clouds
+        float tHigh = 52.0 / max(rd.y, 0.045);
+        vec2 pHigh = uCamPos.xz + rd.xz * tHigh;
+        float distFadeHigh = exp(-tHigh * 0.0012);
+        float cHigh = fbm(pHigh * 0.0065 + vec2(uTime * 0.018, uTime * 0.009));
+        float covHigh = smoothstep(0.36 - storm * 0.18, 0.76, cHigh) * distFadeHigh;
 
-    // Animated swirling cloud wisps (stronger during day, only when stormy)
-    float cloudAlpha = mix(0.3, 1.0, dayBright);
-    float cx = vUV.x * 6.0 + uTime * 0.15;
-    float cy = vUV.y * 3.0 + uTime * 0.08;
-    float cloud = sin(cx) * cos(cy + sin(cx * 0.5)) * 0.5 + 0.5;
-    cloud *= smoothstep(0.25, 0.65, y);
-    sky += cloud * vec3(0.03, 0.03, 0.04) * cloudAlpha * uWeather;
+        // Low dramatic storm cloud deck (altitude ~17m so supercell structure looms overhead!)
+        float cloudAlt = 17.5;
+        float tLow = (cloudAlt - uCamPos.y) / max(rd.y, 0.030);
+        if (tLow > 0.0) {
+            vec2 pLow = uCamPos.xz + rd.xz * tLow;
+            float distFadeLow = exp(-tLow * 0.0036);
 
-    // Dark swirl center (above tornado), only when stormy
-    float swirl = sin(vUV.x * 10.0 + uTime * 0.5 + vUV.y * 5.0)
-                * cos(vUV.y * 8.0 - uTime * 0.3 + vUV.x * 3.0) * 0.5 + 0.5;
-    float centerDist = length(vUV - vec2(0.5, 0.75));
-    float swirlMask = smoothstep(0.45, 0.05, centerDist);
-    sky += swirl * swirlMask * vec3(0.04, 0.04, 0.06) * uWeather;
+            // Swirling supercell wall cloud centered directly over uTornadoPos!
+            vec2 relTor = pLow - uTornadoPos;
+            float torR = length(relTor);
+            float mesoRadius = 18.0 + uTornadoScale * 12.0;
+            float mesoMask = smoothstep(mesoRadius * 2.1, mesoRadius * 0.12, torR);
+            float ang = atan(relTor.y, relTor.x);
+            float spiralAng = ang + mesoMask * (4.2 - torR * 0.045) - uTime * (0.48 + efNorm * 0.38);
+            vec2 swirlP = vec2(cos(spiralAng), sin(spiralAng)) * torR;
+            vec2 cloudSample = mix(pLow, uTornadoPos + swirlP, mesoMask * 0.88);
 
-    // Stars at night
-    if (dayBright < 0.3) {
-        float starField = fract(sin(dot(floor(vUV * 200.0), vec2(12.9898, 78.233))) * 43758.5453);
-        float star = step(0.997, starField) * (1.0 - dayBright * 3.3);
-        sky += vec3(star * 0.8);
+            float cLow1 = fbm(cloudSample * 0.026 + vec2(uTime * 0.045, -uTime * 0.025));
+            float cLow2 = fbm(cloudSample * 0.062 - vec2(uTime * 0.075, uTime * 0.032));
+            float density = cLow1 * 0.62 + cLow2 * 0.38;
+
+            float threshold = mix(0.58, 0.30, storm);
+            float cloudAlpha = smoothstep(threshold, threshold + 0.30, density);
+            // Supercell wall cloud thickens dramatically directly over tornado
+            cloudAlpha = clamp(cloudAlpha + mesoMask * (0.55 + 0.35 * storm), 0.0, 1.0) * distFadeLow;
+
+            // High-contrast cloud self-shading: silver/amber sunlit rims vs brooding thunderhead bases
+            float sunEdge = fbm(cloudSample * 0.026 + sunDir.xz * 0.55 + vec2(uTime * 0.045, -uTime * 0.025));
+            float edgeLight = clamp((density - sunEdge) * 3.2 + 0.38, 0.0, 1.0);
+
+            vec3 cloudBright = mix(vec3(0.08, 0.11, 0.16), vec3(0.86, 0.82, 0.78), dayBright);
+            cloudBright = mix(cloudBright, vec3(1.10, 0.56, 0.30), dusk * 0.75);
+            vec3 cloudDark = mix(vec3(0.012, 0.016, 0.025), vec3(0.055, 0.068, 0.092), dayBright);
+            cloudDark = mix(cloudDark, vec3(0.04, 0.075, 0.070), efNorm * storm * 0.55);
+
+            // Darkened wall cloud core right above the funnel
+            float wallDarken = smoothstep(mesoRadius * 1.15, mesoRadius * 0.10, torR);
+            vec3 cCol = mix(cloudDark, cloudBright, pow(edgeLight, 1.25) * (1.0 - storm * 0.32) * (1.0 - wallDarken * 0.72));
+
+            // Forward scatter silver lining near sun
+            cCol += sunCol * pow(sunDot, 9.0) * (1.0 - cloudAlpha * 0.50) * 0.65 * dayBright;
+
+            // Internal sheet lightning inside the supercell clouds
+            float boltCenter = smoothstep(mesoRadius * 1.5, 2.0, torR) * 0.75 + 0.25;
+            float sheetPattern = smoothstep(0.42, 0.76, cLow2);
+            cCol += vec3(0.75, 0.86, 1.0) * uLightningFlash * (0.65 + 1.6 * sheetPattern * boltCenter);
+
+            // Blend high anvil then low storm deck
+            vec3 highCol = mix(cloudDark * 1.3, cloudBright, 0.68) + vec3(0.55, 0.65, 0.85) * uLightningFlash * 0.35;
+            sky = mix(sky, highCol, covHigh * 0.50);
+            sky = mix(sky, cCol, cloudAlpha * 0.96);
+        }
     }
 
-    // Sun glow (near horizon during day)
-    if (dayBright > 0.05) {
-        float sunAngle = (uTimeOfDay - 0.25) * 6.28318;
-        vec2 sunPos = vec2(0.5 + cos(sunAngle) * 0.3, 0.3 + sin(sunAngle) * 0.4);
-        float sunDist = length(vUV - sunPos);
-        float sunGlow = smoothstep(0.25, 0.0, sunDist) * dayBright * 0.4;
-        sky += vec3(sunGlow * 1.2, sunGlow * 0.9, sunGlow * 0.4);
-    }
+    // Subtle low horizon mist veil (keeps supercell clouds clearly visible above horizon!)
+    float horizonVeil = exp(-abs(rd.y) * 16.5);
+    vec3 fogHorizon = horizon + vec3(0.32, 0.38, 0.50) * uLightningFlash * 0.45;
+    sky = mix(sky, fogHorizon, horizonVeil * (0.28 + 0.26 * storm));
 
-    // Lightning flash
-    sky += vec3(uLightningFlash * 0.85);
+    // Global lightning ambience
+    sky += vec3(0.32, 0.40, 0.56) * uLightningFlash * 0.45;
 
+    // Filmic tone mapping + sRGB gamma
+    sky = acesToneMap(sky);
+    sky = pow(max(sky, vec3(0.0)), vec3(1.0 / 2.2));
     FragColor = vec4(sky, 1.0);
 }

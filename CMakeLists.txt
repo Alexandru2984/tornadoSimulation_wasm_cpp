@@ -146,6 +146,12 @@ else()
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/shaders/hud_fragment.glsl
             $<TARGET_FILE_DIR:tornado>/shaders/hud_fragment.glsl
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_SOURCE_DIR}/shaders/shadow_vertex.glsl
+            $<TARGET_FILE_DIR:tornado>/shaders/shadow_vertex.glsl
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_SOURCE_DIR}/shaders/shadow_fragment.glsl
+            $<TARGET_FILE_DIR:tornado>/shaders/shadow_fragment.glsl
     )
 endif()
 

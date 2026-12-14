@@ -48,22 +48,31 @@
 #include "web_bridge.h"
 #include "font5x7.h"
 #include "i18n.h"
+#include "shadow_map.h"
 
 // Uniform location caches
 struct MainUniforms {
-    GLint proj=-1, view=-1, model=-1, normalMat=-1, time=-1, camPos=-1;
+    GLint proj=-1, view=-1, model=-1, normalMat=-1, lightSpace=-1, time=-1, camPos=-1;
     GLint enableSwirl=-1, tint=-1, opacity=-1, objType=-1, hasAlbedo=-1, albedo=-1;
+    GLint shadowMap=-1, shadowsEnabled=-1;
     GLint lightningFlash=-1, windBend=-1, windSource=-1;
-    GLint timeOfDay=-1, waterLevel=-1;
+    GLint timeOfDay=-1, waterLevel=-1, weather=-1, efScale=-1;
+    GLint tornadoPos=-1, tornadoScale=-1, biomeTint=-1;
+};
+struct ShadowUniforms {
+    GLint lightSpace=-1, model=-1, time=-1, windBend=-1, windSource=-1;
 };
 struct ParticleUniforms {
     GLint proj=-1, view=-1, model=-1, color=-1, pointScale=-1;
+    GLint dayBright=-1, lightningFlash=-1;
 };
 struct SkyUniforms {
-    GLint lightningFlash=-1, time=-1, timeOfDay=-1, weather=-1;
+    GLint lightningFlash=-1, time=-1, timeOfDay=-1, weather=-1, efScale=-1;
+    GLint camPos=-1, camForward=-1, camRight=-1, camUp=-1, tanHalfFov=-1, aspect=-1;
+    GLint tornadoPos=-1, tornadoScale=-1;
 };
 struct RainUniforms {
-    GLint proj=-1, view=-1;
+    GLint proj=-1, view=-1, dayBright=-1, lightningFlash=-1;
 };
 struct HudUniforms {
     GLint fontTex=-1;
@@ -259,28 +268,39 @@ struct AppState {
 
     // Shaders
     GLuint program         = 0;
+    GLuint shadowProgram   = 0;
     GLuint particleProgram = 0;
 
-    // Tornado mesh
+    // Directional shadow map
+    ShadowMap shadowMap;
+
+    // Tornado meshes (outer condensation funnel, inner dense vortex core, ground dust skirt)
     GLuint tornadoVAO = 0, tornadoVBO = 0, tornadoEBO = 0;
     GLsizei tornadoIndexCount = 0;
+    GLuint tornadoCoreVAO = 0, tornadoCoreVBO = 0, tornadoCoreEBO = 0;
+    GLsizei tornadoCoreIndexCount = 0;
+    GLuint tornadoDustVAO = 0, tornadoDustVBO = 0, tornadoDustEBO = 0;
+    GLsizei tornadoDustIndexCount = 0;
 
     // Ground / terrain
     GLuint groundVAO = 0, groundVBO = 0, groundEBO = 0;
     GLsizei terrainIndexCount = 0;  // replaces hardcoded 6
     glm::vec2 terrainCenter{0.0f, 0.0f}; // world XZ the grid is centred on
 
-    // Water
+    // Water (rebuilt with exact shoreline depth whenever terrain recenters)
     GLuint waterVAO = 0, waterVBO = 0, waterEBO = 0;
     GLsizei waterIndexCount = 0;
 
-    // Day/night
-    float dayTime = 0.32f;  // 0=midnight, 0.25=sunrise, 0.5=noon, 0.75=sunset (start: morning)
+    // Day/night (start in rich late-afternoon/morning oblique sun for dramatic shadows)
+    float dayTime = 0.36f;  // 0=midnight, 0.25=sunrise, 0.5=noon, 0.75=sunset
 
     // Dynamic weather: 0=clear, 1=full storm — drifts toward a target
-    float weatherIntensity = 0.7f;
-    float weatherTarget    = 0.7f;
+    float weatherIntensity = 0.72f;
+    float weatherTarget    = 0.72f;
     float weatherTimer     = 12.0f; // seconds until the next target is picked
+
+    // Biome color multiplier (blended smoothly by level in Stage 3)
+    glm::vec3 biomeTint{1.0f, 1.0f, 1.0f};
 
     // Scene models
     SimpleModel house;
@@ -291,6 +311,7 @@ struct AppState {
 
     // Uniform location caches
     MainUniforms mu;
+    ShadowUniforms shu;
     ParticleUniforms pu;
     SkyUniforms su;
     RainUniforms ru;
@@ -424,6 +445,7 @@ static bool  g_touchLookActive = false;
 
 // Runtime-adjustable state (can be set from JS)
 static int   g_activeParticles = MAX_PARTICLES;  // quality preset control
+static int   g_qualityLevel    = 2;              // 0=low, 1=medium, 2=high
 static bool  g_paused          = false;
 static int   g_difficulty      = 1;              // 0=easy, 1=normal, 2=hard
 // Difficulty chosen in the UI; applied when the next run starts so it cannot
@@ -459,6 +481,7 @@ static float diffPowerupMult() { const float v[3] = {1.4f, 1.0f, 0.7f}; return v
 
 // ── Run lifecycle (shared by the JS exports and the native key handlers) ──
 static void buildTerrainMesh(float centerX, float centerZ);
+static void buildWaterMesh(float centerX, float centerZ);
 
 // Switches the procedural world (see g_worldSeed). Everything generated
 // from the old seed is dropped; chunks come back around the camera on the
@@ -597,10 +620,22 @@ extern "C" {
         g_mouseX = std::isfinite(nx) ? (double)std::clamp(nx, -2.0f, 2.0f) : 0.0;
         g_mouseY = std::isfinite(ny) ? (double)std::clamp(ny, -2.0f, 2.0f) : 0.0;
     }
-    // Quality preset: 0=low(600), 1=medium(1400), 2=high(2200)
+    // Quality preset: 0=low(600, no shadows), 1=medium(1400, 1024 shadows), 2=high(2200, 2048 shadows)
     EMSCRIPTEN_KEEPALIVE void set_quality(int level) {
+        int q = std::clamp(level, 0, 2);
         const int counts[3] = {600, 1400, MAX_PARTICLES};
-        g_activeParticles = counts[std::clamp(level, 0, 2)];
+        g_activeParticles = counts[q];
+        if (q != g_qualityLevel) {
+            g_qualityLevel = q;
+            if (q == 0) {
+                app.shadowMap.destroy();
+            } else if (app.program) {
+                int res = (q >= 2) ? 2048 : 1024;
+                if (!app.shadowMap.ready || app.shadowMap.size != res) {
+                    app.shadowMap.init(res);
+                }
+            }
+        }
     }
     EMSCRIPTEN_KEEPALIVE void toggle_sound(int muted) {
         g_soundMuted = (muted != 0);
@@ -712,7 +747,7 @@ static std::string adaptShaderSource(const std::string& src, bool isFragment) {
     auto pos = out.find("#version 330 core");
     if (pos != std::string::npos) {
         std::string rep = "#version 300 es\n";
-        if (isFragment) rep += "precision highp float;\nprecision highp int;\n";
+        if (isFragment) rep += "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
         out.replace(pos, 17, rep);
     }
     return out;
@@ -861,6 +896,36 @@ static void buildTerrainMesh(float centerX, float centerZ) {
                     (GLsizeiptr)(gv.size() * sizeof(SceneVert)), gv.data());
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     app.terrainCenter = glm::vec2(centerX, centerZ);
+    buildWaterMesh(centerX, centerZ);
+}
+
+static const int WATER_GRID = 65;
+
+static void buildWaterMesh(float centerX, float centerZ) {
+    if (!app.waterVBO) return;
+    static std::vector<SceneVert> wv;
+    wv.resize((size_t)WATER_GRID * WATER_GRID);
+    const float WE = TERRAIN_EXTENT;
+    float wstep = (WE * 2.0f) / (WATER_GRID - 1);
+    for (int iz = 0; iz < WATER_GRID; ++iz) {
+        for (int ix = 0; ix < WATER_GRID; ++ix) {
+            float lx = -WE + ix * wstep;
+            float lz = -WE + iz * wstep;
+            float wx = centerX + lx;
+            float wz = centerZ + lz;
+            float groundH = getTerrainHeight(wx, wz);
+            float depth = glm::clamp((WATER_LEVEL - groundH) / 2.2f, 0.0f, 1.0f);
+            wv[iz * WATER_GRID + ix] = {
+                glm::vec3(lx, WATER_LEVEL, lz),
+                glm::vec3(0.0f, 1.0f, 0.0f),
+                glm::vec3(depth, 0.35f, 0.55f)
+            };
+        }
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, app.waterVBO);
+    glBufferSubData(GL_ARRAY_BUFFER, 0,
+                    (GLsizeiptr)(wv.size() * sizeof(SceneVert)), wv.data());
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 // Pack (chunk coords, object category, per-chunk index) into a stable key.
@@ -1839,23 +1904,11 @@ static void main_loop() {
     int width, height;
     getFramebufferSize(s.window, &width, &height);
     if (width == 0 || height == 0) return;
-    glViewport(0, 0, width, height);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // ── Storm sky (fullscreen, behind everything) ──
-    glDisable(GL_DEPTH_TEST);
-    glUseProgram(s.skyProgram);
     const float flash = s.lightning.intensity * (g_reducedMotion ? 0.25f : 1.0f);
-    glUniform1f(s.su.lightningFlash, flash);
-    glUniform1f(s.su.time, t);
-    glUniform1f(s.su.timeOfDay, s.dayTime);
-    glUniform1f(s.su.weather, s.weatherIntensity);
-    glBindVertexArray(s.skyVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glEnable(GL_DEPTH_TEST);
-
     float aspect = (float)width / (float)height;
-    glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 200.0f);
+    float fovRad = glm::radians(45.0f);
+    glm::mat4 proj = glm::perspective(fovRad, aspect, 0.1f, 220.0f);
     glm::mat4 view = s.camera.getView();
 
     // Camera shake: jitter in view space, decaying exponentially
@@ -1866,10 +1919,126 @@ static void main_loop() {
         view = glm::translate(glm::mat4(1.0f), jitter) * view;
     }
 
+    // Extract camera basis vectors for the 3D sky raycaster
+    glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
+    glm::vec3 camUp(view[0][1], view[1][1], view[2][1]);
+    glm::vec3 camForward(-view[0][2], -view[1][2], -view[2][2]);
+
     // -- Helper: compute normal matrix from model matrix (3x3 is 2.5x faster than 4x4) --
     auto normalMat3 = [](const glm::mat4& model) -> glm::mat3 {
         return glm::transpose(glm::inverse(glm::mat3(model)));
     };
+
+    // ════════════════════════════════
+    // SHADOW PASS (directional sun/moon depth map)
+    // ════════════════════════════════
+    glm::vec3 shadowFocus = glm::mix(s.camera.pos, glm::vec3(s.tornadoPos.x, 0.0f, s.tornadoPos.y), 0.45f);
+    bool useShadows = (g_qualityLevel >= 1 && s.shadowMap.ready && s.shadowProgram != 0);
+    glm::mat4 lightSpace(1.0f);
+    if (useShadows) {
+        lightSpace = s.shadowMap.computeLightSpace(shadowFocus, s.dayTime, 48.0f);
+        glBindFramebuffer(GL_FRAMEBUFFER, s.shadowMap.fbo);
+        glViewport(0, 0, s.shadowMap.size, s.shadowMap.size);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.8f, 3.0f);
+
+        glUseProgram(s.shadowProgram);
+        glUniformMatrix4fv(s.shu.lightSpace, 1, GL_FALSE, glm::value_ptr(lightSpace));
+        glUniform1f(s.shu.time, t);
+        glUniform3f(s.shu.windSource, s.tornadoPos.x, 0.0f, s.tornadoPos.y);
+        glUniform1f(s.shu.windBend, 0.0f);
+
+        // Houses cast shadows
+        glBindVertexArray(s.house.vao);
+        for (const auto& h : s.houses) {
+            if (h.destroyed) continue;
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), h.pos);
+            m = glm::scale(m, glm::vec3(1.5f));
+            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
+            glDrawElements(GL_TRIANGLES, s.house.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        // Trees cast swaying shadows
+        glUniform1f(s.shu.windBend, 1.5f);
+        glBindVertexArray(s.tree.vao);
+        for (const auto& ct : s.chunkTrees) {
+            if (ct.destroyed) continue;
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), ct.pos);
+            m = glm::scale(m, glm::vec3(2.0f));
+            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
+            glDrawElements(GL_TRIANGLES, s.tree.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+        glUniform1f(s.shu.windBend, 0.0f);
+
+        // Props cast shadows
+        for (const auto& pr : s.chunkProps) {
+            if (pr.destroyed) continue;
+            const SimpleModel* mdl = (pr.propType == 0) ? &s.fence : (pr.propType == 1 ? &s.car : &s.pole);
+            float sc = (pr.propType == 1) ? 0.8f : 1.0f;
+            if (!mdl || !mdl->vao) continue;
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), pr.pos);
+            m = glm::rotate(m, pr.yaw, glm::vec3(0, 1, 0));
+            m = glm::scale(m, glm::vec3(sc));
+            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
+            glBindVertexArray(mdl->vao);
+            glDrawElements(GL_TRIANGLES, mdl->indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        // Animals cast shadows
+        if (!s.animals.empty() && s.cow.vao) {
+            glBindVertexArray(s.cow.vao);
+            for (const auto& an : s.animals) {
+                if (an.destroyed) continue;
+                glm::mat4 m = glm::translate(glm::mat4(1.0f), an.pos);
+                m = glm::rotate(m, an.yaw, glm::vec3(0, 1, 0));
+                m = glm::scale(m, glm::vec3(an.species == 1 ? 0.6f : 1.0f));
+                glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
+                glDrawElements(GL_TRIANGLES, s.cow.indexCount, GL_UNSIGNED_INT, nullptr);
+            }
+        }
+
+        // Moving vehicles cast shadows
+        if (!s.vehicles.empty() && s.car.vao) {
+            glBindVertexArray(s.car.vao);
+            for (const auto& v : s.vehicles) {
+                if (v.destroyed) continue;
+                glm::mat4 m = glm::translate(glm::mat4(1.0f), v.pos);
+                m = glm::rotate(m, v.yaw, glm::vec3(0, 1, 0));
+                m = glm::scale(m, glm::vec3(0.8f));
+                glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
+                glDrawElements(GL_TRIANGLES, s.car.indexCount, GL_UNSIGNED_INT, nullptr);
+            }
+        }
+
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
+    glViewport(0, 0, width, height);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    // ── 3D Supercell Sky & Overhead Mesocyclone Wall Cloud ──
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(s.skyProgram);
+    glUniform1f(s.su.lightningFlash, flash);
+    glUniform1f(s.su.time, t);
+    glUniform1f(s.su.timeOfDay, s.dayTime);
+    glUniform1f(s.su.weather, s.weatherIntensity);
+    glUniform1f(s.su.efScale, (float)std::clamp(s.wave.efScale, 0, 5));
+    glUniform3fv(s.su.camPos, 1, glm::value_ptr(s.camera.pos));
+    glUniform3fv(s.su.camForward, 1, glm::value_ptr(camForward));
+    glUniform3fv(s.su.camRight, 1, glm::value_ptr(camRight));
+    glUniform3fv(s.su.camUp, 1, glm::value_ptr(camUp));
+    glUniform1f(s.su.tanHalfFov, tanf(fovRad * 0.5f));
+    glUniform1f(s.su.aspect, aspect);
+    glUniform2fv(s.su.tornadoPos, 1, glm::value_ptr(s.tornadoPos));
+    glUniform1f(s.su.tornadoScale, s.tornadoScale);
+    glBindVertexArray(s.skyVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnable(GL_DEPTH_TEST);
 
     // ════════════════════════════════
     // MAIN SHADER — scene + tornado
@@ -1878,6 +2047,7 @@ static void main_loop() {
     auto& mu = s.mu;
     glUniformMatrix4fv(mu.proj, 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(mu.view, 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(mu.lightSpace, 1, GL_FALSE, glm::value_ptr(lightSpace));
     glUniform1f(mu.time, t);
     glUniform3fv(mu.camPos, 1, glm::value_ptr(s.camera.pos));
     glUniform1f(mu.lightningFlash, flash);
@@ -1885,6 +2055,16 @@ static void main_loop() {
     glUniform3f(mu.windSource, s.tornadoPos.x, 0.0f, s.tornadoPos.y);
     glUniform1f(mu.timeOfDay, s.dayTime);
     glUniform1f(mu.waterLevel, WATER_LEVEL);
+    glUniform1f(mu.weather, s.weatherIntensity);
+    glUniform1f(mu.efScale, (float)std::clamp(s.wave.efScale, 0, 5));
+    glUniform2fv(mu.tornadoPos, 1, glm::value_ptr(s.tornadoPos));
+    glUniform1f(mu.tornadoScale, s.tornadoScale);
+    glUniform3fv(mu.biomeTint, 1, glm::value_ptr(s.biomeTint));
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, useShadows ? s.shadowMap.depthTex : 0);
+    glUniform1i(mu.shadowMap, 1);
+    glUniform1i(mu.shadowsEnabled, useShadows ? 1 : 0);
+    glActiveTexture(GL_TEXTURE0);
 
     // -- Terrain ground --
     {
@@ -2138,21 +2318,32 @@ static void main_loop() {
         glUniform1f(mu.opacity, 1.0f);
     }
 
-    // -- Scorch marks on ground --
+    // -- Soft churned-earth tornado scars on ground --
     if (!s.scorchMarks.empty() && s.scorchVAO) {
         glDepthMask(GL_FALSE);
-        glUniform1i(mu.objType, 3);
+        glUniform1i(mu.objType, 7);
         glUniform1i(mu.hasAlbedo, 0);
         glUniform1f(mu.enableSwirl, 0.0f);
-        glUniform3f(mu.tint, 0.3f, 0.3f, 0.25f); // dark scorch
-        glUniform1f(mu.opacity, 0.7f);
+        glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
+        glUniform1f(mu.opacity, 0.85f);
         glBindVertexArray(s.scorchVAO);
         for (const auto& sm : s.scorchMarks) {
-            float sy = getTerrainHeight(sm.pos.x, sm.pos.z) + 0.03f;
-            glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(sm.pos.x, sy, sm.pos.z));
-            model = glm::scale(model, glm::vec3(sm.radius, 1.0f, sm.radius));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
+            float sx = sm.pos.x, sz = sm.pos.z;
+            float sy = getTerrainHeight(sx, sz) + 0.06f;
+            float hL = getTerrainHeight(sx - 0.6f, sz);
+            float hR = getTerrainHeight(sx + 0.6f, sz);
+            float hD = getTerrainHeight(sx, sz - 0.6f);
+            float hU = getTerrainHeight(sx, sz + 0.6f);
+            glm::vec3 up = glm::normalize(glm::vec3(hL - hR, 1.2f, hD - hU));
+            glm::vec3 right = glm::normalize(glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), up));
+            glm::vec3 fwd = glm::cross(up, right);
+            glm::mat4 align(1.0f);
+            align[0] = glm::vec4(right * sm.radius, 0.0f);
+            align[1] = glm::vec4(up, 0.0f);
+            align[2] = glm::vec4(fwd * sm.radius, 0.0f);
+            align[3] = glm::vec4(sx, sy, sz, 1.0f);
+            glm::mat3 nm = normalMat3(align);
+            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(align));
             glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
             glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
         }
@@ -2191,40 +2382,68 @@ static void main_loop() {
         }
     }
 
-    // -- Tornado mesh (swirl enabled, semi-transparent, skin-aware) --
+    // -- Volumetric Multi-Layer Tornado (inner core + outer condensation funnel + ground dust skirt) --
     {
         static const glm::vec3 SKIN_FUNNEL_LOW[5] = {
-            {0.80f, 0.80f, 0.90f}, // 0: classic storm
-            {1.00f, 0.50f, 0.16f}, // 1: firestorm
-            {0.72f, 0.94f, 1.00f}, // 2: blizzard
-            {0.82f, 0.44f, 1.00f}, // 3: plasma
-            {1.00f, 0.88f, 0.35f}, // 4: solar gold
+            {0.82f, 0.84f, 0.88f}, // 0: classic storm condensation vapor
+            {1.15f, 0.52f, 0.16f}, // 1: firestorm
+            {0.78f, 0.96f, 1.05f}, // 2: blizzard
+            {0.86f, 0.44f, 1.10f}, // 3: plasma
+            {1.08f, 0.88f, 0.36f}, // 4: solar gold
         };
         static const glm::vec3 SKIN_FUNNEL_HIGH[5] = {
-            {0.28f, 0.26f, 0.34f},
-            {0.62f, 0.14f, 0.05f},
-            {0.20f, 0.50f, 0.82f},
-            {0.34f, 0.12f, 0.65f},
-            {0.65f, 0.42f, 0.08f},
+            {0.46f, 0.49f, 0.54f},
+            {0.85f, 0.22f, 0.06f},
+            {0.34f, 0.64f, 0.94f},
+            {0.48f, 0.18f, 0.84f},
+            {0.84f, 0.56f, 0.14f},
         };
         int sk = std::clamp(g_tornadoSkin, 0, 4);
         float tornadoTerrainY = getTerrainHeight(s.tornadoPos.x, s.tornadoPos.y);
         glm::mat4 model = glm::translate(glm::mat4(1.0f),
-                              glm::vec3(s.tornadoPos.x, tornadoTerrainY, s.tornadoPos.y));
-        model = glm::scale(model, glm::vec3(s.tornadoScale, s.tornadoScale, s.tornadoScale));
+                              glm::vec3(s.tornadoPos.x, tornadoTerrainY - 0.15f, s.tornadoPos.y));
+        // Tall dramatic funnel column reaching high toward the overhead supercell deck
+        float hScale = std::max(s.tornadoScale, 0.85f);
+        model = glm::scale(model, glm::vec3(s.tornadoScale, hScale, s.tornadoScale));
         glm::mat3 nm = normalMat3(model);
+
+        float ef = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
+        glm::vec3 tornadoTint = glm::mix(SKIN_FUNNEL_LOW[sk], SKIN_FUNNEL_HIGH[sk], ef);
+
         glDepthMask(GL_FALSE);
         glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
         glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-        glUniform1f(mu.enableSwirl, 1.0f);
-        float ef = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
-        glm::vec3 tornadoTint = glm::mix(SKIN_FUNNEL_LOW[sk], SKIN_FUNNEL_HIGH[sk], ef);
-        glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint));
-        glUniform1f(mu.opacity, 0.7f + 0.2f * ef); // denser at high EF
-        glUniform1i(mu.objType, 0);
+        glUniform1i(mu.objType, 4);
         glUniform1i(mu.hasAlbedo, 0);
+
+        // Pass 1: Inner dense turbulent core
+        if (s.tornadoCoreVAO) {
+            glUniform1f(mu.enableSwirl, 2.0f);
+            glm::vec3 coreTint = tornadoTint * 0.62f;
+            glUniform3fv(mu.tint, 1, glm::value_ptr(coreTint));
+            glUniform1f(mu.opacity, 0.88f);
+            glBindVertexArray(s.tornadoCoreVAO);
+            glDrawElements(GL_TRIANGLES, s.tornadoCoreIndexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        // Pass 2: Outer swirling condensation sheath + flared wall-cloud collar
+        glUniform1f(mu.enableSwirl, 1.0f);
+        glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint));
+        glUniform1f(mu.opacity, 0.74f + 0.18f * ef);
         glBindVertexArray(s.tornadoVAO);
         glDrawElements(GL_TRIANGLES, s.tornadoIndexCount, GL_UNSIGNED_INT, nullptr);
+
+        // Pass 3: Wide billowing ground debris / dust skirt hugging terrain
+        if (s.tornadoDustVAO) {
+            glUniform1f(mu.enableSwirl, 3.0f);
+            glm::vec3 dustTint = glm::mix(glm::vec3(0.45f, 0.37f, 0.28f), tornadoTint, sk == 0 ? 0.25f : 0.65f);
+            glUniform3fv(mu.tint, 1, glm::value_ptr(dustTint));
+            glUniform1f(mu.opacity, 0.62f + 0.22f * ef);
+            glBindVertexArray(s.tornadoDustVAO);
+            glDrawElements(GL_TRIANGLES, s.tornadoDustIndexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        glUniform1f(mu.enableSwirl, 0.0f);
         glDepthMask(GL_TRUE);
     }
 
@@ -2272,12 +2491,17 @@ static void main_loop() {
                         g_activeParticles * 4 * sizeof(float), s.particleBuf.data());
     }
 
-    // Draw particles
+    // Draw particles (perspective-attenuated volumetric dust/vapor puffs)
+    float sunAngleNow = (s.dayTime - 0.25f) * 6.2831853f;
+    float dayBrightNow = glm::smoothstep(-0.12f, 0.25f, sinf(sunAngleNow));
+
     glUseProgram(s.particleProgram);
     auto& pu = s.pu;
     glUniformMatrix4fv(pu.proj, 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(pu.view, 1, GL_FALSE, glm::value_ptr(view));
     glUniformMatrix4fv(pu.model, 1, GL_FALSE, glm::value_ptr(glm::mat4(1.0f)));
+    glUniform1f(pu.dayBright, dayBrightNow);
+    glUniform1f(pu.lightningFlash, flash);
 
 #ifndef PLATFORM_EMSCRIPTEN
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -2291,59 +2515,78 @@ static void main_loop() {
 
     // Debris darkens with EF scale so a violent tornado looks dirtier
     float efp = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
-    float efDark = 1.0f - 0.35f * efp;
+    float efDark = 1.0f - 0.30f * efp;
 
     static const glm::vec3 SKIN_PARTICLE_INNER[5] = {
-        {0.25f, 0.22f, 0.20f}, // 0: classic dust
-        {0.55f, 0.18f, 0.06f}, // 1: fire embers
-        {0.35f, 0.55f, 0.72f}, // 2: arctic frost
-        {0.38f, 0.18f, 0.58f}, // 3: plasma
-        {0.52f, 0.38f, 0.10f}, // 4: solar gold
+        {0.34f, 0.30f, 0.25f}, // 0: earthy swirling dust
+        {0.75f, 0.24f, 0.06f}, // 1: fire embers
+        {0.45f, 0.70f, 0.90f}, // 2: arctic frost
+        {0.50f, 0.22f, 0.78f}, // 3: plasma
+        {0.72f, 0.54f, 0.14f}, // 4: solar gold
     };
     static const glm::vec3 SKIN_PARTICLE_OUTER[5] = {
-        {0.50f, 0.45f, 0.35f},
-        {0.95f, 0.48f, 0.14f},
-        {0.75f, 0.92f, 1.00f},
-        {0.72f, 0.45f, 1.00f},
-        {0.95f, 0.78f, 0.28f},
+        {0.58f, 0.54f, 0.46f},
+        {1.05f, 0.55f, 0.16f},
+        {0.82f, 0.96f, 1.05f},
+        {0.80f, 0.50f, 1.08f},
+        {1.02f, 0.84f, 0.32f},
     };
     int sk = std::clamp(g_tornadoSkin, 0, 4);
     glm::vec3 inCol  = SKIN_PARTICLE_INNER[sk] * efDark;
     glm::vec3 outCol = SKIN_PARTICLE_OUTER[sk] * efDark;
 
-    // inner (dense dark dust)
+    // inner (dense dark dust puffs)
     glUniform3fv(pu.color, 1, glm::value_ptr(inCol));
-    glUniform1f(pu.pointScale, 1.5f);
+    glUniform1f(pu.pointScale, 1.6f * std::max(s.tornadoScale, 0.8f));
     if (innerDraw > 0) glDrawArrays(GL_POINTS, 0, innerDraw);
 
-    // outer (lighter debris)
+    // outer (billowing mist & lighter dirt clouds)
     glUniform3fv(pu.color, 1, glm::value_ptr(outCol));
-    glUniform1f(pu.pointScale, 2.0f);
+    glUniform1f(pu.pointScale, 2.5f * std::max(s.tornadoScale, 0.8f));
     if (outerDraw > 0) glDrawArrays(GL_POINTS, INNER_PARTICLES, outerDraw);
 
     glBindVertexArray(0);
 
     // ════════════════════════════════
-    // RAIN — upload + draw as point sprites
+    // RAIN — upload + draw as wind-slanted streak lines
     // ════════════════════════════════
-    // Rain density follows the weather — clear skies draw almost none
-    int rainDraw = (int)(MAX_RAIN * glm::clamp(s.weatherIntensity, 0.0f, 1.0f));
+    int rainCap = (g_qualityLevel == 0) ? (MAX_RAIN / 3) : (g_qualityLevel == 1 ? (MAX_RAIN * 2 / 3) : MAX_RAIN);
+    int rainDraw = (int)(rainCap * glm::clamp(s.weatherIntensity, 0.0f, 1.0f));
     if (!s.rainDrops.empty() && rainDraw > 0) {
         for (int i = 0; i < rainDraw; ++i) {
-            s.rainBuf[i*4+0] = s.rainDrops[i].pos.x;
-            s.rainBuf[i*4+1] = s.rainDrops[i].pos.y;
-            s.rainBuf[i*4+2] = s.rainDrops[i].pos.z;
-            s.rainBuf[i*4+3] = 1.0f;
+            const glm::vec3& rp = s.rainDrops[i].pos;
+            glm::vec2 toTor(s.tornadoPos.x - rp.x, s.tornadoPos.y - rp.z);
+            float td = glm::length(toTor);
+            glm::vec2 slant = windDir * 0.45f;
+            if (td > 0.2f && td < 28.0f) {
+                glm::vec2 rdir = toTor / td;
+                glm::vec2 tang(-rdir.y, rdir.x);
+                slant += (rdir * 0.35f + tang * 0.55f) * (1.0f - td / 28.0f) * 0.55f;
+            }
+            float streakLen = 0.52f + 0.30f * s.weatherIntensity;
+            int base = i * 8;
+            // Top of rain streak (fades out cleanly)
+            s.rainBuf[base + 0] = rp.x - slant.x;
+            s.rainBuf[base + 1] = rp.y + streakLen;
+            s.rainBuf[base + 2] = rp.z - slant.y;
+            s.rainBuf[base + 3] = 0.0f;
+            // Bottom of rain streak
+            s.rainBuf[base + 4] = rp.x;
+            s.rainBuf[base + 5] = rp.y;
+            s.rainBuf[base + 6] = rp.z;
+            s.rainBuf[base + 7] = 1.0f;
         }
         glBindBuffer(GL_ARRAY_BUFFER, s.rainVBO);
         glBufferSubData(GL_ARRAY_BUFFER, 0,
-                        (GLsizeiptr)(rainDraw * 4 * sizeof(float)), s.rainBuf.data());
+                        (GLsizeiptr)(rainDraw * 8 * sizeof(float)), s.rainBuf.data());
 
         glUseProgram(s.rainProgram);
         glUniformMatrix4fv(s.ru.proj, 1, GL_FALSE, glm::value_ptr(proj));
         glUniformMatrix4fv(s.ru.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniform1f(s.ru.dayBright, dayBrightNow);
+        glUniform1f(s.ru.lightningFlash, flash);
         glBindVertexArray(s.rainVAO);
-        glDrawArrays(GL_POINTS, 0, rainDraw);
+        glDrawArrays(GL_LINES, 0, rainDraw * 2);
         glBindVertexArray(0);
     }
     glDepthMask(GL_TRUE);
@@ -2987,6 +3230,26 @@ int main() {
         if (!app.hudProgram) { std::cerr << "HUD shader program failed.\n"; return -1; }
     }
 
+    // ── Load & compile shadow shaders ──
+    {
+        std::string shvs = loadFile("shaders/shadow_vertex.glsl");
+        std::string shfs = loadFile("shaders/shadow_fragment.glsl");
+        if (shvs.empty() || shfs.empty()) {
+            shvs = loadFile("../shaders/shadow_vertex.glsl");
+            shfs = loadFile("../shaders/shadow_fragment.glsl");
+        }
+        shvs = adaptShaderSource(shvs, false);
+        shfs = adaptShaderSource(shfs, true);
+        GLuint shv = compileShader(GL_VERTEX_SHADER, shvs.c_str());
+        GLuint shf = compileShader(GL_FRAGMENT_SHADER, shfs.c_str());
+        app.shadowProgram = linkProgram(shv, shf);
+        glDeleteShader(shv); glDeleteShader(shf);
+        if (!app.shadowProgram) { std::cerr << "Shadow shader program failed (shadows disabled).\n"; }
+        else if (g_qualityLevel >= 1) {
+            app.shadowMap.init(g_qualityLevel >= 2 ? 2048 : 1024);
+        }
+    }
+
     // ── Cache uniform locations ──
     {
         GLuint p = app.program;
@@ -2995,6 +3258,7 @@ int main() {
         m.view        = glGetUniformLocation(p, "uView");
         m.model       = glGetUniformLocation(p, "uModel");
         m.normalMat   = glGetUniformLocation(p, "uNormalMat");
+        m.lightSpace  = glGetUniformLocation(p, "uLightSpace");
         m.time        = glGetUniformLocation(p, "uTime");
         m.camPos      = glGetUniformLocation(p, "uCamPos");
         m.enableSwirl = glGetUniformLocation(p, "uEnableSwirl");
@@ -3003,20 +3267,37 @@ int main() {
         m.objType     = glGetUniformLocation(p, "uObjType");
         m.hasAlbedo   = glGetUniformLocation(p, "uHasAlbedo");
         m.albedo      = glGetUniformLocation(p, "uAlbedo");
+        m.shadowMap   = glGetUniformLocation(p, "uShadowMap");
+        m.shadowsEnabled = glGetUniformLocation(p, "uShadowsEnabled");
         m.lightningFlash = glGetUniformLocation(p, "uLightningFlash");
         m.windBend    = glGetUniformLocation(p, "uWindBend");
         m.windSource  = glGetUniformLocation(p, "uWindSource");
         m.timeOfDay   = glGetUniformLocation(p, "uTimeOfDay");
         m.waterLevel  = glGetUniformLocation(p, "uWaterLevel");
+        m.weather     = glGetUniformLocation(p, "uWeather");
+        m.efScale     = glGetUniformLocation(p, "uEFScale");
+        m.tornadoPos  = glGetUniformLocation(p, "uTornadoPos");
+        m.tornadoScale = glGetUniformLocation(p, "uTornadoScale");
+        m.biomeTint   = glGetUniformLocation(p, "uBiomeTint");
+    }
+    if (app.shadowProgram) {
+        GLuint p = app.shadowProgram;
+        app.shu.lightSpace = glGetUniformLocation(p, "uLightSpace");
+        app.shu.model      = glGetUniformLocation(p, "uModel");
+        app.shu.time       = glGetUniformLocation(p, "uTime");
+        app.shu.windBend   = glGetUniformLocation(p, "uWindBend");
+        app.shu.windSource = glGetUniformLocation(p, "uWindSource");
     }
     {
         GLuint p = app.particleProgram;
         auto& u = app.pu;
-        u.proj       = glGetUniformLocation(p, "uProj");
-        u.view       = glGetUniformLocation(p, "uView");
-        u.model      = glGetUniformLocation(p, "uModel");
-        u.color      = glGetUniformLocation(p, "uColor");
-        u.pointScale = glGetUniformLocation(p, "uPointScale");
+        u.proj           = glGetUniformLocation(p, "uProj");
+        u.view           = glGetUniformLocation(p, "uView");
+        u.model          = glGetUniformLocation(p, "uModel");
+        u.color          = glGetUniformLocation(p, "uColor");
+        u.pointScale     = glGetUniformLocation(p, "uPointScale");
+        u.dayBright      = glGetUniformLocation(p, "uDayBright");
+        u.lightningFlash = glGetUniformLocation(p, "uLightningFlash");
     }
     // Sky shader uniforms
     {
@@ -3025,12 +3306,23 @@ int main() {
         app.su.time           = glGetUniformLocation(p, "uTime");
         app.su.timeOfDay      = glGetUniformLocation(p, "uTimeOfDay");
         app.su.weather        = glGetUniformLocation(p, "uWeather");
+        app.su.efScale        = glGetUniformLocation(p, "uEFScale");
+        app.su.camPos         = glGetUniformLocation(p, "uCamPos");
+        app.su.camForward     = glGetUniformLocation(p, "uCamForward");
+        app.su.camRight       = glGetUniformLocation(p, "uCamRight");
+        app.su.camUp          = glGetUniformLocation(p, "uCamUp");
+        app.su.tanHalfFov     = glGetUniformLocation(p, "uTanHalfFov");
+        app.su.aspect         = glGetUniformLocation(p, "uAspect");
+        app.su.tornadoPos     = glGetUniformLocation(p, "uTornadoPos");
+        app.su.tornadoScale   = glGetUniformLocation(p, "uTornadoScale");
     }
     // Rain shader uniforms
     {
         GLuint p = app.rainProgram;
-        app.ru.proj = glGetUniformLocation(p, "uProj");
-        app.ru.view = glGetUniformLocation(p, "uView");
+        app.ru.proj           = glGetUniformLocation(p, "uProj");
+        app.ru.view           = glGetUniformLocation(p, "uView");
+        app.ru.dayBright      = glGetUniformLocation(p, "uDayBright");
+        app.ru.lightningFlash = glGetUniformLocation(p, "uLightningFlash");
     }
     // HUD shader uniforms
     {
@@ -3289,56 +3581,83 @@ int main() {
     }
 
     // ══════════════════════════════════════
-    // Tornado mesh — stacked rings (inverted cone)
+    // Tornado meshes — 3 volumetric layers:
+    //  1) Outer tall trumpet condensation funnel flaring into overhead wall cloud
+    //  2) Inner dense dark counter-swirling vortex core
+    //  3) Wide churning ground debris / dust collar
     // ══════════════════════════════════════
     {
-        const int segments = TORNADO_SEGMENTS;
-        const int rings    = TORNADO_RINGS;
-        const float ht     = TORNADO_HEIGHT;
-        const float baseR  = TORNADO_BASE_R;
-
-        std::vector<Vertex> verts;
-        std::vector<unsigned int> idx;
-
-        for (int r = 0; r <= rings; ++r) {
-            float rt = (float)r / (float)rings;
-            float y  = rt * ht;
-            float rad = baseR * rt + 0.05f;
-            for (int ss = 0; ss <= segments; ++ss) {
-                float ang = ss / (float)segments * 2.0f * (float)M_PI;
-                float ca = cosf(ang), sa = sinf(ang);
-                glm::vec3 p(rad*ca, y, rad*sa);
-                float dr_dy = baseR / ht;
-                glm::vec3 n = glm::normalize(glm::vec3(ca, dr_dy, sa));
-                glm::vec3 c = glm::vec3(0.5f, 0.5f, 0.6f) * (0.4f + 0.6f * rt);
-                verts.push_back({p, n, c});
+        auto buildFunnelLayer = [](GLuint& vao, GLuint& vbo, GLuint& ebo, GLsizei& idxCount,
+                                   int segments, int rings, float ht, auto radiusFn) {
+            std::vector<Vertex> verts;
+            std::vector<unsigned int> idx;
+            verts.reserve((size_t)(rings + 1) * (segments + 1));
+            for (int r = 0; r <= rings; ++r) {
+                float rt = (float)r / (float)rings;
+                float y  = rt * ht;
+                float rad = radiusFn(rt);
+                float rtNext = std::min(1.0f, rt + 0.02f);
+                float rtPrev = std::max(0.0f, rt - 0.02f);
+                float dr_dy = (radiusFn(rtNext) - radiusFn(rtPrev)) / std::max((rtNext - rtPrev) * ht, 0.001f);
+                for (int ss = 0; ss <= segments; ++ss) {
+                    float ang = ss / (float)segments * 2.0f * (float)M_PI;
+                    float ca = cosf(ang), sa = sinf(ang);
+                    glm::vec3 p(rad * ca, y, rad * sa);
+                    glm::vec3 n = glm::normalize(glm::vec3(ca, -dr_dy, sa));
+                    glm::vec3 c = glm::vec3(0.75f, 0.77f, 0.80f);
+                    verts.push_back({p, n, c});
+                }
             }
-        }
-        for (int r = 0; r < rings; ++r) for (int ss = 0; ss < segments; ++ss) {
-            unsigned int i0 = r*(segments+1)+ss;
-            unsigned int i1 = (r+1)*(segments+1)+ss;
-            unsigned int i2 = r*(segments+1)+(ss+1);
-            unsigned int i3 = (r+1)*(segments+1)+(ss+1);
-            idx.push_back(i0); idx.push_back(i1); idx.push_back(i2);
-            idx.push_back(i2); idx.push_back(i1); idx.push_back(i3);
-        }
+            for (int r = 0; r < rings; ++r) for (int ss = 0; ss < segments; ++ss) {
+                unsigned int i0 = r * (segments + 1) + ss;
+                unsigned int i1 = (r + 1) * (segments + 1) + ss;
+                unsigned int i2 = r * (segments + 1) + (ss + 1);
+                unsigned int i3 = (r + 1) * (segments + 1) + (ss + 1);
+                idx.push_back(i0); idx.push_back(i1); idx.push_back(i2);
+                idx.push_back(i2); idx.push_back(i1); idx.push_back(i3);
+            }
+            glGenVertexArrays(1, &vao);
+            glGenBuffers(1, &vbo);
+            glGenBuffers(1, &ebo);
+            glBindVertexArray(vao);
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(Vertex), verts.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * sizeof(unsigned int), idx.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, pos));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, col));
+            glBindVertexArray(0);
+            idxCount = (GLsizei)idx.size();
+        };
 
-        glGenVertexArrays(1, &app.tornadoVAO);
-        glGenBuffers(1, &app.tornadoVBO);
-        glGenBuffers(1, &app.tornadoEBO);
-        glBindVertexArray(app.tornadoVAO);
-        glBindBuffer(GL_ARRAY_BUFFER, app.tornadoVBO);
-        glBufferData(GL_ARRAY_BUFFER, verts.size()*sizeof(Vertex), verts.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, app.tornadoEBO);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size()*sizeof(unsigned int), idx.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,pos));
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,normal));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),(void*)offsetof(Vertex,col));
-        glBindVertexArray(0);
-        app.tornadoIndexCount = (GLsizei)idx.size();
+        // 1. Outer condensation funnel: slender touching base -> graceful hyperbolic flare into cloud base
+        buildFunnelLayer(app.tornadoVAO, app.tornadoVBO, app.tornadoEBO, app.tornadoIndexCount,
+            TORNADO_SEGMENTS, TORNADO_RINGS, 10.5f,
+            [](float rt) {
+                float base = 0.24f + 0.85f * powf(rt, 1.35f);
+                float collar = 2.9f * powf(glm::smoothstep(0.62f, 1.0f, rt), 2.2f);
+                return base + collar;
+            });
+
+        // 2. Inner dense core funnel (narrower, reaches up into wall cloud)
+        buildFunnelLayer(app.tornadoCoreVAO, app.tornadoCoreVBO, app.tornadoCoreEBO, app.tornadoCoreIndexCount,
+            36, 28, 9.8f,
+            [](float rt) {
+                return 0.14f + 0.56f * powf(rt, 1.35f) + 1.45f * powf(glm::smoothstep(0.68f, 1.0f, rt), 2.0f);
+            });
+
+        // 3. Ground debris / dust collar hugging terrain (0..2.2m, wide swirling bell skirt)
+        buildFunnelLayer(app.tornadoDustVAO, app.tornadoDustVBO, app.tornadoDustEBO, app.tornadoDustIndexCount,
+            40, 14, 2.3f,
+            [](float rt) {
+                // Wide churning skirt near ground that narrows slightly as debris gets sucked inward
+                float bell = 1.65f * (1.0f - 0.52f * rt) + 0.35f * sinf(rt * (float)M_PI);
+                return bell;
+            });
     }
 
     // ══════════════════════════════════════
@@ -3382,31 +3701,18 @@ int main() {
     }
 
     // ══════════════════════════════════════
-    // Water plane
+    // Water plane (depth-aware dynamic VBO rebuilt alongside terrain)
     // ══════════════════════════════════════
     {
-        struct SV { glm::vec3 pos; glm::vec3 normal; glm::vec3 col; };
-        const int WN = 33; // water grid resolution
-        const float WE = TERRAIN_EXTENT;
-        float wstep = (WE * 2.0f) / (WN - 1);
-        std::vector<SV> wv(WN * WN);
-        for (int iz = 0; iz < WN; ++iz) {
-            for (int ix = 0; ix < WN; ++ix) {
-                float x = -WE + ix * wstep;
-                float z = -WE + iz * wstep;
-                wv[iz * WN + ix] = {glm::vec3(x, WATER_LEVEL, z),
-                                     glm::vec3(0, 1, 0),
-                                     glm::vec3(0.15f, 0.35f, 0.55f)};
-            }
-        }
+        const int WN = WATER_GRID;
         std::vector<unsigned int> wi;
-        wi.reserve((WN-1) * (WN-1) * 6);
-        for (int iz = 0; iz < WN-1; ++iz) {
-            for (int ix = 0; ix < WN-1; ++ix) {
+        wi.reserve((WN - 1) * (WN - 1) * 6);
+        for (int iz = 0; iz < WN - 1; ++iz) {
+            for (int ix = 0; ix < WN - 1; ++ix) {
                 unsigned int i0 = iz * WN + ix;
                 unsigned int i1 = iz * WN + ix + 1;
-                unsigned int i2 = (iz+1) * WN + ix;
-                unsigned int i3 = (iz+1) * WN + ix + 1;
+                unsigned int i2 = (iz + 1) * WN + ix;
+                unsigned int i3 = (iz + 1) * WN + ix + 1;
                 wi.push_back(i0); wi.push_back(i1); wi.push_back(i2);
                 wi.push_back(i2); wi.push_back(i1); wi.push_back(i3);
             }
@@ -3418,16 +3724,19 @@ int main() {
         glGenBuffers(1, &app.waterEBO);
         glBindVertexArray(app.waterVAO);
         glBindBuffer(GL_ARRAY_BUFFER, app.waterVBO);
-        glBufferData(GL_ARRAY_BUFFER, wv.size()*sizeof(SV), wv.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)WN * WN * sizeof(SceneVert)),
+                     nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, app.waterEBO);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, wi.size()*sizeof(unsigned int), wi.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, wi.size() * sizeof(unsigned int), wi.data(), GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(SV),(void*)offsetof(SV,pos));
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, pos));
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(SV),(void*)offsetof(SV,normal));
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, normal));
         glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(SV),(void*)offsetof(SV,col));
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, col));
         glBindVertexArray(0);
+
+        buildWaterMesh(0.0f, 0.0f);
     }
 
     // ══════════════════════════════════════
@@ -3657,11 +3966,11 @@ int main() {
     updateChunks(app.camera.pos);
 
     // ══════════════════════════════════════
-    // Rain particles + VAO/VBO
+    // Rain streaks (GL_LINES: 2 vertices per drop) + VAO/VBO
     // ══════════════════════════════════════
     {
         app.rainDrops.resize(MAX_RAIN);
-        app.rainBuf.resize(MAX_RAIN * 4);
+        app.rainBuf.resize(MAX_RAIN * 8);
         glm::vec3 startCam = app.camera.pos;
         for (auto& r : app.rainDrops) respawnRain(r, startCam);
 
@@ -3669,7 +3978,7 @@ int main() {
         glGenBuffers(1, &app.rainVBO);
         glBindVertexArray(app.rainVAO);
         glBindBuffer(GL_ARRAY_BUFFER, app.rainVBO);
-        glBufferData(GL_ARRAY_BUFFER, MAX_RAIN * 4 * sizeof(float), nullptr, GL_STREAM_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, MAX_RAIN * 8 * sizeof(float), nullptr, GL_STREAM_DRAW);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 4*sizeof(float), (void*)0);
         glEnableVertexAttribArray(1);
@@ -3720,9 +4029,17 @@ int main() {
 #endif
 
     // ── Cleanup ──
+    app.shadowMap.destroy();
+    if (app.shadowProgram) glDeleteProgram(app.shadowProgram);
     glDeleteBuffers(1, &app.tornadoVBO);
     glDeleteBuffers(1, &app.tornadoEBO);
     glDeleteVertexArrays(1, &app.tornadoVAO);
+    glDeleteBuffers(1, &app.tornadoCoreVBO);
+    glDeleteBuffers(1, &app.tornadoCoreEBO);
+    glDeleteVertexArrays(1, &app.tornadoCoreVAO);
+    glDeleteBuffers(1, &app.tornadoDustVBO);
+    glDeleteBuffers(1, &app.tornadoDustEBO);
+    glDeleteVertexArrays(1, &app.tornadoDustVAO);
     glDeleteBuffers(1, &app.groundVBO);
     glDeleteBuffers(1, &app.groundEBO);
     glDeleteVertexArrays(1, &app.groundVAO);
