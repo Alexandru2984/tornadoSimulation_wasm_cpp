@@ -25,6 +25,7 @@ uniform float uEFScale;       // 0..5
 uniform vec2  uTornadoPos;
 uniform float uTornadoScale;
 uniform vec3  uBiomeTint;
+uniform vec2  uRoadOffset;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -161,49 +162,41 @@ void main() {
     float outAlpha = uOpacity;
 
     if (uObjType == 1) {
-        // ── Buildings / Houses (properly lit + shadows + architectural detail + warm night windows) ──
-        vec3 base = vCol * uTint;
-        if (uHasAlbedo == 1) {
-            vec3 al = texture(uAlbedo, vUV * 2.0).rgb;
-            base *= mix(vec3(1.0), al * 1.15, 0.42);
+        // ── Buildings / Houses (architectural multi-part shading, shadows & warm glowing windows) ──
+        bool isGlass = (vCol.b > vCol.r + 0.10 && vCol.b > 0.35 && vCol.r < 0.42);
+        // Apply per-house wall tint primarily to light stucco/clapboard surfaces so roofs,
+        // brick chimneys, dark trim and stone foundations stay true to their material palette.
+        float lum = dot(vCol, vec3(0.3, 0.59, 0.11));
+        float tintMask = smoothstep(0.55, 0.80, lum) * (1.0 - float(isGlass));
+        vec3 base = vCol * mix(vec3(1.0), uTint, 0.35 + 0.65 * tintMask);
+        if (uHasAlbedo == 1 && !isGlass) {
+            vec3 al = texture(uAlbedo, vUV * 1.6).rgb;
+            base *= mix(vec3(1.0), al * 1.06, 0.45);
         }
-        // Subtle weathering noise (slight dirt near foundation, subtle plank/plaster grain)
+        // Subtle weathering noise (foundation dirt + facade grain)
         float grain = fbm3(vWorldPos.xz * 2.8 + vec2(vWorldPos.y * 4.5, 0.0));
-        float baseAO = smoothstep(0.0, 0.35, vHeight) * 0.25 + 0.75;
-        base *= (0.90 + 0.18 * grain) * baseAO;
+        float baseAO = smoothstep(0.0, 0.32, vHeight) * 0.24 + 0.76;
+        base *= (0.90 + 0.16 * grain) * baseAO;
 
         float specPow = 28.0;
-        float specInt = 0.14;
+        float specInt = 0.16;
         vec3 emissive = vec3(0.0);
 
-        // Support both Stage 1 simple house mesh and Stage 2 detailed multi-part building meshes:
-        // If vertex color is tagged near glass-blue or warm-window, give crisp reflective glass / night glow!
-        bool isGlass = (vCol.b > vCol.r + 0.10 && vCol.b > 0.35 && vCol.r < 0.42);
         if (isGlass) {
             float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-            vec3 refl = mix(fogColor * 0.7, vec3(0.75, 0.85, 0.95), fres);
-            base = mix(vec3(0.06, 0.09, 0.13), refl, 0.55 + 0.35 * dayBright);
+            vec3 refl = mix(fogColor * 0.65, vec3(0.75, 0.85, 0.95), fres);
+            base = mix(vec3(0.05, 0.08, 0.12), refl, 0.50 + 0.35 * dayBright);
             specPow = 96.0;
-            specInt = 0.85;
-            float nightGlow = smoothstep(0.48, 0.06, dayBright) + storm * 0.35;
-            float litSeed = hash21(floor(vWorldPos.xz * 0.25));
-            if (litSeed > 0.22) {
-                emissive = vec3(1.15, 0.72, 0.28) * clamp(nightGlow, 0.0, 1.0) * (0.65 + 0.35 * litSeed);
+            specInt = 0.90;
+            float nightGlow = smoothstep(0.52, 0.08, dayBright) + storm * 0.32;
+            float litSeed = hash21(floor(vWorldPos.xz * 0.35));
+            if (litSeed > 0.20) {
+                emissive = vec3(1.25, 0.76, 0.28) * clamp(nightGlow, 0.0, 1.0) * (0.60 + 0.40 * litSeed);
             }
-        } else if (vHeight <= 1.01 && abs(N.y) < 0.25 && vCol.r > 0.75 && vCol.g > 0.75 && vCol.b > 0.75) {
-            // Legacy Stage 1 fallback window accents on plain white walls
-            vec3 lp = vLocalPos;
-            float wx = abs(fract(lp.x * 1.45 + 0.5) - 0.5);
-            float wz = abs(fract(lp.z * 1.45 + 0.5) - 0.5);
-            float faceCoord = (abs(N.z) > 0.5) ? wx : wz;
-            bool inWin = (faceCoord < 0.16 && lp.y > 0.42 && lp.y < 0.78);
-            if (inWin) {
-                base = vec3(0.10, 0.14, 0.20);
-                specPow = 72.0;
-                specInt = 0.65;
-                float nightGlow = smoothstep(0.45, 0.08, dayBright) + storm * 0.25;
-                emissive = vec3(1.1, 0.70, 0.25) * clamp(nightGlow, 0.0, 1.0);
-            }
+        } else if (lum > 0.62 && abs(vCol.r - vCol.b) < 0.08 && vHeight > 0.9) {
+            // Galvanized steel silos / metal tanks get crisp metallic sheen
+            specPow = 54.0;
+            specInt = 0.42;
         }
 
         float spec = pow(NdotH, specPow) * specInt * shadow;
@@ -284,17 +277,48 @@ void main() {
         float snowBand = smoothstep(4.6, 6.2, h - slope * 1.5);
         surf = mix(surf, snowCol, snowBand);
 
-        // Preserve any explicit road/vertex tint passed in vCol (Stage 2 roads blend cleanly!)
-        // Default terrain vertex colors have green dominance; gray asphalt has |r-b| small & low saturation
-        float isRoad = smoothstep(0.06, 0.015, abs(vCol.r - vCol.g) + abs(vCol.g - vCol.b))
-                     * step(vCol.r, 0.35) * step(0.05, vCol.r);
-        if (isRoad > 0.01) {
-            vec3 asphalt = vCol * (0.86 + 0.24 * nMicro);
-            surf = mix(surf, asphalt, isRoad);
+        // ── Crisp per-pixel County Asphalt Road Network (synced with sampleRoadNetwork in C++) ──
+        float roadWetness = 0.0;
+        if (h > uWaterLevel + 0.16) {
+            float period = 56.0;
+            float wx = (wp.x + uRoadOffset.x) + sin((wp.y + uRoadOffset.y) * 0.032) * 7.5 + cos((wp.y + uRoadOffset.y) * 0.015) * 3.5;
+            float wz = (wp.y + uRoadOffset.y) + cos((wp.x + uRoadOffset.x) * 0.030) * 7.5 + sin((wp.x + uRoadOffset.x) * 0.014) * 3.5;
+            float dx = abs(mod(wx + period * 0.5, period) - period * 0.5);
+            float dz = abs(mod(wz + period * 0.5, period) - period * 0.5);
+            float dxdz = cos((wp.y + uRoadOffset.y) * 0.032) * 0.24 - sin((wp.y + uRoadOffset.y) * 0.015) * 0.0525;
+            float dzdx = -sin((wp.x + uRoadOffset.x) * 0.030) * 0.225 + cos((wp.x + uRoadOffset.x) * 0.014) * 0.049;
+            float rDistX = dx / sqrt(1.0 + dxdz * dxdz);
+            float rDistZ = dz / sqrt(1.0 + dzdx * dzdx);
+            float roadDist = min(rDistX, rDistZ);
+            float along = (rDistX < rDistZ) ? wp.y : wp.x;
+
+            float dryMask = smoothstep(uWaterLevel + 0.16, uWaterLevel + 0.42, h) * smoothstep(0.32, 0.18, slope);
+            float shoulderMask = (1.0 - smoothstep(2.25, 3.35, roadDist)) * dryMask;
+            float asphaltMask  = (1.0 - smoothstep(1.95, 2.28, roadDist)) * dryMask;
+
+            // Gravel roadside shoulder
+            vec3 gravel = vec3(0.24, 0.21, 0.17) * (0.82 + 0.34 * nFine);
+            surf = mix(surf, gravel, shoulderMask * 0.85);
+
+            // Weathered dark asphalt with subtle tire-track darkening & dashed center stripe
+            if (asphaltMask > 0.01) {
+                float tireWear = smoothstep(0.25, 0.85, abs(roadDist - 0.95));
+                vec3 asphalt = mix(vec3(0.055, 0.058, 0.062), vec3(0.088, 0.090, 0.094), tireWear)
+                             * (0.86 + 0.28 * nFine);
+                // Crisp edge lines & dashed yellow-amber centerline (suppressed inside intersections)
+                bool inCrossroad = (rDistX < 2.4 && rDistZ < 2.4);
+                float edgeLine = smoothstep(0.11, 0.04, abs(roadDist - 1.72)) * (inCrossroad ? 0.0 : 1.0);
+                float dash = step(0.45, fract(along * 0.22));
+                float centerLine = smoothstep(0.085, 0.03, roadDist) * dash * (inCrossroad ? 0.0 : 1.0);
+                asphalt = mix(asphalt, vec3(0.56, 0.56, 0.54), edgeLine * 0.65);
+                asphalt = mix(asphalt, vec3(0.72, 0.56, 0.16), centerLine * 0.82);
+                surf = mix(surf, asphalt, asphaltMask);
+                roadWetness = asphaltMask * (0.20 + 0.45 * storm);
+            }
         }
 
-        // Wet glossy ground sheen during heavy rain / near water
-        float wetSpec = pow(NdotH, 32.0) * (wetEdge * 0.35 + storm * 0.09) * shadow;
+        // Wet glossy ground/asphalt sheen during rain / near water
+        float wetSpec = pow(NdotH, mix(32.0, 68.0, roadWetness)) * (wetEdge * 0.35 + storm * 0.09 + roadWetness * 0.38) * shadow;
         vec3 lit = surf * (hemiLight + directCol * NdotL * shadow + lightningCol * (0.35 + 0.65 * NdotL))
                  + directCol * wetSpec;
         outCol = lit * torAO;
@@ -358,22 +382,35 @@ void main() {
 
     } else if (uObjType == 5) {
         // ── Vehicles, Props, Animals, Birds, Tumbling Debris ──
-        vec3 base = vCol * uTint;
+        bool isCarGlass = (vCol.b > vCol.r + 0.10 && vCol.r < 0.28 && vCol.b < 0.50);
+        bool isEmissiveLight = (vCol.r > 0.95 && vCol.g > 0.85 && vCol.b < 0.55)
+                            || (vCol.r > 0.95 && vCol.g < 0.22 && vCol.b < 0.22);
+        bool isDarkRubber = (max(vCol.r, max(vCol.g, vCol.b)) < 0.20);
+        bool isSilverRim  = (vCol.r > 0.68 && vCol.g > 0.70 && vCol.b > 0.74 && vCol.r < 0.82);
+
+        // Preserve true colors on glass, headlights/taillights, black tires & alloy rims while
+        // letting uTint color neutral white car bodywork cleanly!
+        vec3 base = (isCarGlass || isEmissiveLight || isDarkRubber || isSilverRim)
+                  ? vCol : (vCol * uTint);
         float specPow = 36.0;
         float specInt = 0.22;
         vec3 emissive = vec3(0.0);
 
-        // Reflective windshield / metallic car paint / headlights detection via clean vertex color tags
-        bool isCarGlass = (vCol.b > vCol.r + 0.12 && vCol.r < 0.28 && vCol.b < 0.50);
-        bool isEmissiveLight = (vCol.r > 0.95 && vCol.g > 0.85 && vCol.b < 0.55) || (vCol.r > 0.95 && vCol.g < 0.22 && vCol.b < 0.22);
         if (isCarGlass) {
             float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-            base = mix(vec3(0.04, 0.07, 0.10), fogColor * 1.1, 0.35 + 0.55 * fres);
+            base = mix(vec3(0.03, 0.06, 0.09), fogColor * 1.15, 0.32 + 0.58 * fres);
             specPow = 110.0;
             specInt = 0.95;
         } else if (isEmissiveLight) {
-            float lampBoost = mix(1.4, 0.45, dayBright) + storm * 0.4;
+            float lampBoost = mix(1.65, 0.55, dayBright) + storm * 0.45;
             emissive = base * lampBoost;
+        } else if (isSilverRim) {
+            specPow = 64.0;
+            specInt = 0.65;
+        } else if (!isDarkRubber && vCol.r > 0.90 && vCol.g > 0.90 && vCol.b > 0.90) {
+            // Glossy clearcoat automotive paint!
+            specPow = 64.0;
+            specInt = 0.52;
         }
 
         float spec = pow(NdotH, specPow) * specInt * shadow;

@@ -375,6 +375,20 @@ TEST(camera_follow_bounds_and_zoom_clamp) {
     ASSERT_TRUE(minDist > 3.0f);
 }
 
+TEST(road_network_and_forest_density_are_finite_and_bounded) {
+    g_worldSeed = 0;
+    int nearRoad = 0;
+    for (int i = -100; i <= 100; i += 4) {
+        RoadSample r = sampleRoadNetwork((float)i, (float)(i * 2 - 30));
+        ASSERT_TRUE(std::isfinite(r.dist) && r.dist >= 0.0f && r.dist <= 35.0f);
+        ASSERT_TRUE(std::isfinite(r.tangentYaw));
+        if (r.dist < 2.3f) ++nearRoad;
+        float f = getForestDensity((float)i, (float)(i * 3));
+        ASSERT_TRUE(std::isfinite(f) && f >= 0.0f && f <= 1.0f);
+    }
+    ASSERT_TRUE(nearRoad > 0);
+}
+
 int main() {
     std::cout << "Running " << tests.size() << " tests...\n\n";
     for (auto& t : tests) {

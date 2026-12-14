@@ -63,3 +63,53 @@ static float getTerrainHeight(float x, float z) {
     h += (1.0f - flatFactor) * 1.2f;
     return h;
 }
+
+// ── Deterministic county road network (mirrored identically in fragment.glsl) ──
+// Two gently winding perpendicular road grids spaced every 56m.
+struct RoadSample {
+    float dist;     // distance in meters to nearest road centerline
+    float tangentYaw; // radians (rotation around Y) parallel to nearest road
+    bool  isEW;     // true if nearest road runs mostly East-West
+};
+
+inline RoadSample sampleRoadNetwork(float x, float z) {
+    const float period = 56.0f;
+    // Slight deterministic offset per world seed so daily worlds have fresh layouts
+    float ox = (float)(g_worldSeed % 97u) * 0.5f;
+    float oz = (float)((g_worldSeed / 97u) % 97u) * 0.5f;
+
+    // Winding coordinates
+    float wx = (x + ox) + sinf((z + oz) * 0.032f) * 7.5f + cosf((z + oz) * 0.015f) * 3.5f;
+    float wz = (z + oz) + cosf((x + ox) * 0.030f) * 7.5f + sinf((x + ox) * 0.014f) * 3.5f;
+
+    auto wrapDist = [&](float v) {
+        float m = fmodf(v + period * 0.5f, period);
+        if (m < 0.0f) m += period;
+        return m - period * 0.5f;
+    };
+
+    float dx = fabsf(wrapDist(wx));
+    float dz = fabsf(wrapDist(wz));
+
+    RoadSample out;
+    if (dx < dz) {
+        // Nearest road runs roughly North-South (along Z)
+        float dxdz = cosf((z + oz) * 0.032f) * 0.032f * 7.5f - sinf((z + oz) * 0.015f) * 0.015f * 3.5f;
+        out.dist = dx / sqrtf(1.0f + dxdz * dxdz);
+        out.tangentYaw = atan2f(-dxdz, 1.0f);
+        out.isEW = false;
+    } else {
+        // Nearest road runs roughly East-West (along X)
+        float dzdx = -sinf((x + ox) * 0.030f) * 0.030f * 7.5f + cosf((x + ox) * 0.014f) * 0.014f * 3.5f;
+        out.dist = dz / sqrtf(1.0f + dzdx * dzdx);
+        out.tangentYaw = atan2f(1.0f, -dzdx);
+        out.isEW = true;
+    }
+    return out;
+}
+
+// Forest grove density in 0..1 (higher values = wooded hills/groves)
+inline float getForestDensity(float x, float z) {
+    float n = fbmNoise(x * 0.022f + 130.0f, z * 0.022f - 85.0f, 3, 0.5f);
+    return glm::clamp(n * 0.5f + 0.5f, 0.0f, 1.0f);
+}
