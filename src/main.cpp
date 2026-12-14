@@ -50,6 +50,7 @@
 #include "i18n.h"
 #include "shadow_map.h"
 #include "textures.h"
+#include "levels.h"
 
 // Uniform location caches
 struct MainUniforms {
@@ -275,6 +276,8 @@ struct AppState {
     GLFWwindow* window = nullptr;
     Camera camera;
     glm::vec2 tornadoPos{0.0f, 0.0f};
+    glm::vec2 tornadoTarget{0.0f, 0.0f};
+    bool hasTornadoTarget = false;
     float startTime = 0.0f;
     // Game clock: advances only while the simulation runs, so pausing (or a
     // backgrounded tab) does not eat the decay grace period or inflate the
@@ -474,6 +477,7 @@ static bool  g_reducedMotion   = false;          // no camera shake, soft flashe
 static int   g_tornadoSkin     = 0;              // 0=classic, 1=fire, 2=ice, 3=plasma, 4=gold
 static bool  g_cameraFollow    = false;          // auto-follow tornado camera
 static float g_cameraZoom      = 1.0f;           // distance/zoom multiplier (0.5..2.2)
+static bool  g_canvasHud       = true;           // toggled off by Stage 4 HTML storm HUD
 
 static void snapCameraToTornado() {
     auto& s = app;
@@ -548,9 +552,18 @@ static void resetRun(RunMode mode, bool announce = true) {
     }
     s.score = Score{};
     s.tornadoScale = 1.0f;
+    s.tornadoTarget = s.tornadoPos;
+    s.hasTornadoTarget = false;
     s.lastDestroyTime = s.gameTime;
     s.wave = Wave{};
     s.wave.target = WAVE_BASE_TARGET;
+    const LevelSpec& lvl1 = getLevelSpec(1);
+    if (!s.daily) {
+        s.dayTime = (mode == MODE_CLASSIC) ? lvl1.targetDayTime : 0.38f;
+        s.weatherIntensity = (mode == MODE_CLASSIC) ? lvl1.targetWeather : 0.68f;
+        s.weatherTarget = s.weatherIntensity;
+    }
+    s.biomeTint = (mode == MODE_CLASSIC) ? lvl1.biomeTint : glm::vec3(1.0f, 1.0f, 1.0f);
     s.gamePhase = GamePhase::WAVE_ANNOUNCE;
     s.victoryTimer = 0.0f;
     s.minScaleTimer = 0.0f;
@@ -620,7 +633,72 @@ static int runStat(int which) {
         case STAT_PHASE:      return (int)s.gamePhase;
         case STAT_TORNADO_X10:return (int)(s.tornadoScale * 10.0f);
         case STAT_EF_SCALE:   return std::clamp(s.wave.efScale, 0, 5);
+        case STAT_WAVE_DESTROYED: return s.wave.destroyed;
+        case STAT_WAVE_TARGET:    return s.wave.target;
+        case STAT_COMBO_COUNT:    return s.comboCount;
+        case STAT_COMBO_MULT_X10: return (int)roundf(s.comboMultiplier * 10.0f);
+        case STAT_TA_REMAINING_X10: return (int)ceilf(std::max(0.0f, s.timeAttackRemaining) * 10.0f);
+        case STAT_FADE_PCT: {
+            float limit = GAMEOVER_FADE_TIME * diffFadeMult();
+            return (limit > 0.01f) ? std::clamp((int)roundf((s.minScaleTimer / limit) * 100.0f), 0, 100) : 0;
+        }
+        case STAT_WEATHER_PCT:  return std::clamp((int)roundf(s.weatherIntensity * 100.0f), 0, 100);
+        case STAT_ANNOUNCE_PCT: {
+            if (s.gamePhase != GamePhase::WAVE_ANNOUNCE) return 0;
+            return std::clamp((int)roundf((s.wave.announceTimer / WAVE_ANNOUNCE_TIME) * 100.0f), 1, 100);
+        }
+        case STAT_TOR_DIST_M: {
+            glm::vec2 toTor(s.tornadoPos.x - s.camera.pos.x, s.tornadoPos.y - s.camera.pos.z);
+            return (int)roundf(glm::length(toTor));
+        }
+        case STAT_TOR_BEARING_DEG: {
+            float yawRad = glm::radians(s.camera.yaw);
+            glm::vec2 camFwd(cosf(yawRad), sinf(yawRad));
+            glm::vec2 camRight(-sinf(yawRad), cosf(yawRad));
+            glm::vec2 toTor(s.tornadoPos.x - s.camera.pos.x, s.tornadoPos.y - s.camera.pos.z);
+            float d = glm::length(toTor);
+            if (d <= 0.1f) return 0;
+            glm::vec2 dir = toTor / d;
+            return (int)roundf(glm::degrees(atan2f(glm::dot(dir, camRight), glm::dot(dir, camFwd))));
+        }
+        case STAT_PU_MASK: {
+            int mask = 0;
+            for (const auto& ap : s.activePowerUps) mask |= (1 << (int)ap.type);
+            return mask;
+        }
         default:              return 0;
+    }
+}
+
+// Spawn a signature landmark (Silo or Water Tower) ahead of the storm when entering a new sector
+static void spawnLevelLandmark(const LevelSpec& lvl) {
+    auto& s = app;
+    float yawRad = glm::radians(s.camera.yaw);
+    glm::vec2 fwd(cosf(yawRad), sinf(yawRad));
+    glm::vec2 rgt(-fwd.y, fwd.x);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        float dist = 16.0f + (float)attempt * 3.0f;
+        float lat  = (attempt % 2 == 0 ? 1.0f : -1.0f) * (3.0f + (float)(attempt % 3) * 3.5f);
+        float px = s.tornadoPos.x + fwd.x * dist + rgt.x * lat;
+        float pz = s.tornadoPos.y + fwd.y * dist + rgt.y * lat;
+        RoadSample road = sampleRoadNetwork(px, pz);
+        if (road.dist < 5.0f) continue;
+        float py = getTerrainHeight(px, pz);
+        if (py < WATER_LEVEL + 0.3f) continue;
+        DestructibleHouse h;
+        h.pos = glm::vec3(px, py - 0.14f, pz);
+        h.health = 1.0f;
+        h.destroyed = false;
+        h.chunkX = (int)floorf(px / CHUNK_SIZE);
+        h.chunkZ = (int)floorf(pz / CHUNK_SIZE);
+        h.genIdx = 900 + s.wave.number;
+        h.yaw = road.tangentYaw;
+        h.scale = 1.62f;
+        h.variant = lvl.preferWaterTower ? 4 : 3;
+        h.wallTint = glm::vec3(1.0f);
+        h.isLandmark = true;
+        s.houses.push_back(h);
+        break;
     }
 }
 
@@ -730,6 +808,66 @@ extern "C" {
     // 0=PLAYING, 1=WAVE_ANNOUNCE, 2=VICTORY, 3=GAME_OVER
     EMSCRIPTEN_KEEPALIVE int get_game_phase() {
         return (int)app.gamePhase;
+    }
+    // Remaining tenths of a second for active power-up `type` (0..5), or 0 if inactive
+    EMSCRIPTEN_KEEPALIVE int get_powerup_remaining(int type) {
+        for (const auto& ap : app.activePowerUps) {
+            if ((int)ap.type == type)
+                return std::max(0, (int)ceilf(ap.remaining * 10.0f));
+        }
+        return 0;
+    }
+    // Toggle the legacy 5x7 OpenGL bitmap HUD (web build uses HTML/SVG storm HUD)
+    EMSCRIPTEN_KEEPALIVE void set_canvas_hud(int enabled) {
+        g_canvasHud = (enabled != 0);
+    }
+    // Compact radar snapshot for the HTML Doppler radar canvas.
+    // Writes triples [nx, nz, kind] into `outBuf` (max `maxItems` triples),
+    // where nx/nz are normalized (-1..1) relative to camera heading & MINIMAP_RADIUS.
+    // Kinds: 1=house, 2=landmark, 3=vehicle, 4=powerup, 5=trail, 6=tornado
+    EMSCRIPTEN_KEEPALIVE int get_radar_snapshot(float* outBuf, int maxItems) {
+        if (!outBuf || maxItems <= 0) return 0;
+        const auto& s = app;
+        int n = 0;
+        float yawRad = glm::radians(s.camera.yaw);
+        glm::vec2 camFwd(cosf(yawRad), sinf(yawRad));
+        glm::vec2 camRgt(-sinf(yawRad), cosf(yawRad));
+        auto push = [&](float wx, float wz, float kind) {
+            if (n >= maxItems) return;
+            glm::vec2 d(wx - s.camera.pos.x, wz - s.camera.pos.z);
+            float rx = glm::dot(d, camRgt) / MINIMAP_RADIUS;
+            float ry = glm::dot(d, camFwd) / MINIMAP_RADIUS;
+            if (rx * rx + ry * ry > 1.05f) return;
+            outBuf[n * 3 + 0] = rx;
+            outBuf[n * 3 + 1] = ry;
+            outBuf[n * 3 + 2] = kind;
+            ++n;
+        };
+        for (const auto& tp : s.tornadoTrail) push(tp.x, tp.y, 5.0f);
+        for (const auto& h : s.houses) {
+            if (h.destroyed) continue;
+            push(h.pos.x, h.pos.z, h.isLandmark ? 2.0f : 1.0f);
+        }
+        for (const auto& v : s.vehicles) {
+            if (v.destroyed) continue;
+            push(v.pos.x, v.pos.z, 3.0f);
+        }
+        for (const auto& pu : s.powerUps) {
+            if (pu.collected) continue;
+            push(pu.pos.x, pu.pos.z, 4.0f);
+        }
+        if (n < maxItems) {
+            glm::vec2 d(s.tornadoPos.x - s.camera.pos.x, s.tornadoPos.y - s.camera.pos.z);
+            float rx = glm::dot(d, camRgt) / MINIMAP_RADIUS;
+            float ry = glm::dot(d, camFwd) / MINIMAP_RADIUS;
+            float r2 = rx * rx + ry * ry;
+            if (r2 > 0.92f) { float sc = 0.95f / sqrtf(r2); rx *= sc; ry *= sc; }
+            outBuf[n * 3 + 0] = rx;
+            outBuf[n * 3 + 1] = ry;
+            outBuf[n * 3 + 2] = 6.0f;
+            ++n;
+        }
+        return n;
     }
 }
 #endif
@@ -1043,23 +1181,26 @@ static void generateChunk(int cx, int cz) {
         h.yaw = road.tangentYaw + (sideSign > 0.0f ? 0.0f : (float)M_PI);
         h.wallTint = facade;
 
-        // Archetype selection: farmhouses, red barns, 2-story townhouses + signature landmarks
+        // Level-tailored architecture selection: farmhouses, barns, townhouses & landmarks
+        const LevelSpec& lvl = getLevelSpec(app.wave.number);
         bool nearRoad = (road.dist < 13.0f);
-        if (i == 0 && ((std::abs(cx * 3 + cz * 7) % 5) == 0)) {
-            h.variant = ((std::abs(cx + cz) % 2) == 0) ? 3 : 4; // Grain Silo or Water Tower landmark
-            h.scale = 1.55f;
+        if (i == 0 && (r01(cRng) < lvl.landmarkChance)) {
+            h.variant = lvl.preferWaterTower
+                ? (((std::abs(cx + cz) % 3) == 0) ? 3 : 4)
+                : (((std::abs(cx + cz) % 3) == 0) ? 4 : 3);
+            h.scale = 1.58f;
             h.wallTint = glm::vec3(1.0f);
             h.isLandmark = true;
-        } else if (variantRoll < 0.44f) {
-            h.variant = 0; // Gabled Farmhouse
-            h.scale = 1.42f + scaleRoll * 0.24f;
-        } else if (variantRoll < 0.72f) {
+        } else if (variantRoll < lvl.barnWeight) {
             h.variant = 1; // Red Timber Barn
             h.scale = 1.50f + scaleRoll * 0.22f;
             h.wallTint = glm::vec3(1.0f);
-        } else {
-            h.variant = nearRoad ? 2 : 0; // Two-Story Townhouse along roads, farmhouse further out
+        } else if (variantRoll < lvl.barnWeight + lvl.townWeight && nearRoad) {
+            h.variant = 2; // Two-Story Townhouse along roads
             h.scale = 1.38f + scaleRoll * 0.20f;
+        } else {
+            h.variant = 0; // Gabled Rural Farmhouse
+            h.scale = 1.42f + scaleRoll * 0.24f;
         }
 
         if (app.destroyedObjs.count(makeObjKey(cx, cz, 0, h.genIdx))) {
@@ -1095,9 +1236,11 @@ static void generateChunk(int cx, int cz) {
         t.health = 1.0f;
         t.destroyed = false;
         t.genIdx = i;
-        // Higher terrain & forest groves favor conifers/spruces; open valleys mix broadleaf oaks
+        // Higher terrain & current storm sector bias spruce vs broadleaf oak groves
+        const LevelSpec& lvl = getLevelSpec(app.wave.number);
         float grove = getForestDensity(px, pz);
-        float pineBias = (py > 2.0f) ? 0.78f : (0.42f + 0.35f * grove);
+        float pineBias = (py > 2.2f) ? std::max(lvl.pineBias, 0.78f)
+                                     : std::clamp(lvl.pineBias * 0.85f + 0.22f * grove, 0.15f, 0.92f);
         t.variant = (varRoll < pineBias) ? 0 : 1;
         t.yaw = yawRoll;
         t.scale = (1.65f + scRoll * 0.75f) * (0.88f + 0.28f * grove);
@@ -1402,20 +1545,35 @@ static void main_loop() {
         buildTerrainMesh(cx, cz);
     }
 
-    // -- Day/night cycle --
-    s.dayTime += DAY_CYCLE_SPEED * dt;
-    if (s.dayTime > 1.0f) s.dayTime -= 1.0f;
+    // -- Atmosphere, Day/Night & Biome Progression --
+    if (!s.timeAttack && s.gamePhase != GamePhase::MENU) {
+        // Classic 10-level progression: smoothly morph lighting, storm weather & biome palette
+        const LevelSpec& lvl = getLevelSpec(s.wave.number);
+        float dayTarget = lvl.targetDayTime + 0.015f * sinf(t * 0.15f);
+        float dDay = dayTarget - s.dayTime;
+        if (dDay > 0.5f) dDay -= 1.0f;
+        if (dDay < -0.5f) dDay += 1.0f;
+        s.dayTime += dDay * std::min(1.0f, 0.55f * dt);
+        if (s.dayTime > 1.0f) s.dayTime -= 1.0f;
+        if (s.dayTime < 0.0f) s.dayTime += 1.0f;
 
-    // -- Dynamic weather: pick new targets, drift smoothly toward them --
-    s.weatherTimer -= dt;
-    if (s.weatherTimer <= 0.0f) {
-        // Bias toward either fairly clear or fairly stormy, rarely in-between
-        float r = s.rnd01(s.rng);
-        s.weatherTarget = (r < 0.45f) ? (0.05f + s.rnd01(s.rng) * 0.2f)   // clear spell
-                                      : (0.7f  + s.rnd01(s.rng) * 0.3f);  // storm
-        s.weatherTimer = 15.0f + s.rnd01(s.rng) * 20.0f;
+        float wTarget = std::clamp(lvl.targetWeather + 0.06f * sinf(t * 0.23f), 0.15f, 1.0f);
+        s.weatherIntensity += (wTarget - s.weatherIntensity) * std::min(1.0f, 0.55f * dt);
+        s.biomeTint = glm::mix(s.biomeTint, lvl.biomeTint, std::min(1.0f, 0.75f * dt));
+    } else {
+        // Menu / Time Attack / Daily: continuous living day/night & storm cycle
+        s.dayTime += DAY_CYCLE_SPEED * dt;
+        if (s.dayTime > 1.0f) s.dayTime -= 1.0f;
+        s.weatherTimer -= dt;
+        if (s.weatherTimer <= 0.0f) {
+            float r = s.rnd01(s.rng);
+            s.weatherTarget = (r < 0.40f) ? (0.15f + s.rnd01(s.rng) * 0.22f)
+                                          : (0.72f + s.rnd01(s.rng) * 0.28f);
+            s.weatherTimer = 15.0f + s.rnd01(s.rng) * 20.0f;
+        }
+        s.weatherIntensity += (s.weatherTarget - s.weatherIntensity) * std::min(1.0f, 0.25f * dt);
+        s.biomeTint = glm::mix(s.biomeTint, glm::vec3(1.0f, 1.0f, 1.0f), std::min(1.0f, 0.5f * dt));
     }
-    s.weatherIntensity += (s.weatherTarget - s.weatherIntensity) * std::min(1.0f, 0.25f * dt);
 
     // -- Tornado follows mouse via ground-plane raycast --
     // Now intersects terrain instead of y=0
@@ -1460,9 +1618,12 @@ static void main_loop() {
             glm::vec2 target = c + fwd * (16.0f + 4.0f * sinf(t * 0.21f))
                                  + rgt * (9.0f * sinf(t * 0.33f));
             s.tornadoPos = glm::mix(s.tornadoPos, target, 1.0f - expf(-1.5f * dt));
+            s.hasTornadoTarget = false;
         } else if (bestT > 0.0f) {
             glm::vec3 hit = rayO + rayD * bestT;
             glm::vec2 target(hit.x, hit.z);
+            s.tornadoTarget = target;
+            s.hasTornadoTarget = true;
             s.tornadoPos = glm::mix(s.tornadoPos, target, 1.0f - expf(-6.0f * dt));
         }
     }
@@ -1897,6 +2058,11 @@ static void main_loop() {
             s.wave.announceTimer = 0.0f;
             s.wave.efScale = std::min(s.wave.number / 2, 5);
             s.gamePhase = GamePhase::WAVE_ANNOUNCE;
+            // Celebratory supercell surge + fresh signature landmark ahead in the new sector!
+            const LevelSpec& nextLvl = getLevelSpec(s.wave.number);
+            s.lightning.intensity = std::max(s.lightning.intensity, 0.85f);
+            s.shakeAmp = std::max(s.shakeAmp, 0.14f);
+            spawnLevelLandmark(nextLvl);
             playWaveSound();
             vibrate(45);
         }
@@ -2512,6 +2678,45 @@ static void main_loop() {
         glUniform1f(mu.opacity, 1.0f);
     }
 
+    // -- Ground steering target beacon & nearby Landmark base rings --
+    if (s.groundRing.vao && s.gamePhase != GamePhase::MENU) {
+        glDepthMask(GL_FALSE);
+        glUniform1i(mu.objType, 8);
+        glUniform1i(mu.hasAlbedo, 0);
+        glUniform1f(mu.enableSwirl, 0.0f);
+        glBindVertexArray(s.groundRing.vao);
+
+        // Steering target cursor ring on terrain (crisp amber meteorological reticle)
+        if (s.hasTornadoTarget) {
+            float tx = s.tornadoTarget.x, tz = s.tornadoTarget.y;
+            float ty = std::max(getTerrainHeight(tx, tz), WATER_LEVEL) + 0.10f;
+            float pulse = 0.92f + 0.08f * sinf(t * 5.0f);
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(tx, ty, tz));
+            m = glm::scale(m, glm::vec3(1.15f * s.tornadoScale * pulse, 1.0f, 1.15f * s.tornadoScale * pulse));
+            glm::mat3 nm = normalMat3(m);
+            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(m));
+            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
+            glUniform3f(mu.tint, 0.95f, 0.68f, 0.18f);
+            glUniform1f(mu.opacity, 0.42f);
+            glDrawElements(GL_TRIANGLES, s.groundRing.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        // Subtle golden pulse under intact nearby Landmarks (Silos & Water Towers)
+        for (const auto& h : s.houses) {
+            if (h.destroyed || !h.isLandmark || !inViewCone(h.pos, 6.0f)) continue;
+            float lp = 0.95f + 0.07f * sinf(t * 3.4f + h.pos.x * 0.2f);
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(h.pos.x, h.pos.y + 0.22f, h.pos.z));
+            m = glm::scale(m, glm::vec3(2.3f * lp, 1.0f, 2.3f * lp));
+            glm::mat3 nm = normalMat3(m);
+            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(m));
+            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
+            glUniform3f(mu.tint, 1.0f, 0.78f, 0.24f);
+            glUniform1f(mu.opacity, 0.30f);
+            glDrawElements(GL_TRIANGLES, s.groundRing.indexCount, GL_UNSIGNED_INT, nullptr);
+        }
+        glDepthMask(GL_TRUE);
+    }
+
     // -- Soft churned-earth tornado scars on ground --
     if (!s.scorchMarks.empty() && s.scorchVAO) {
         glDepthMask(GL_FALSE);
@@ -2840,9 +3045,26 @@ static void main_loop() {
 
         float cw = 0.022f, ch = 0.045f;
         float scw = cw * 0.8f, sch = ch * 0.8f;
+        char buf[64];
+
+        // ── Floating "+N" score popups (world → screen; always rendered in 3D space!) ──
+        for (const auto& sp : s.scorePopups) {
+            glm::vec4 clip = proj * view * glm::vec4(sp.pos, 1.0f);
+            if (clip.w <= 0.05f) continue;                 // behind camera
+            float nx = clip.x / clip.w, ny = clip.y / clip.w;
+            if (nx < -1.1f || nx > 1.1f || ny < -1.1f || ny > 1.1f) continue;
+            float a = glm::clamp(sp.life / sp.maxLife, 0.0f, 1.0f);
+            snprintf(buf, sizeof(buf), "+%d", sp.points);
+            float pcw = 0.02f, pch = 0.04f;
+            float w = (float)strlen(buf) * pcw;
+            renderLine(buf, nx - w * 0.5f, ny, pcw, pch,
+                       glm::vec3(1.0f, 0.84f, 0.28f) * a);
+        }
+
+        // Legacy 5x7 OpenGL HUD (desktop always; web disables once HTML Storm HUD mounts)
+        if (g_canvasHud) {
 
         // ── Top-left: score info ──
-        char buf[64];
         snprintf(buf, sizeof(buf), tr(S_SCORE), s.score.scorePoints);
         renderLine(buf, -0.98f, 0.92f, cw, ch, glm::vec3(1.0f, 0.85f, 0.0f));
 
@@ -2862,20 +3084,6 @@ static void main_loop() {
             snprintf(buf, sizeof(buf), tr(S_COMBO), s.comboCount, s.comboMultiplier);
             renderLine(buf, -0.98f, 0.70f, scw * 0.85f, sch * 0.85f,
                        glm::vec3(1.0f, 0.4f, 0.1f) * comboPulse);
-        }
-
-        // ── Floating "+N" score popups (world → screen) ──
-        for (const auto& sp : s.scorePopups) {
-            glm::vec4 clip = proj * view * glm::vec4(sp.pos, 1.0f);
-            if (clip.w <= 0.05f) continue;                 // behind camera
-            float nx = clip.x / clip.w, ny = clip.y / clip.w;
-            if (nx < -1.1f || nx > 1.1f || ny < -1.1f || ny > 1.1f) continue;
-            float a = glm::clamp(sp.life / sp.maxLife, 0.0f, 1.0f);
-            snprintf(buf, sizeof(buf), "+%d", sp.points);
-            float pcw = 0.02f, pch = 0.04f;
-            float w = (float)strlen(buf) * pcw;
-            renderLine(buf, nx - w * 0.5f, ny, pcw, pch,
-                       glm::vec3(1.0f, 0.92f, 0.35f) * a);
         }
 
         // ── Top-right: wave info / Time Attack clock ──
@@ -3125,17 +3333,24 @@ static void main_loop() {
                     {0.5f,0.9f,0.5f}, {0.8f,0.9f,0.3f}, {1.0f,0.8f,0.2f},
                     {1.0f,0.55f,0.1f}, {1.0f,0.25f,0.05f}, {1.0f,0.1f,0.1f}
                 };
+                const LevelSpec& lvl = getLevelSpec(s.wave.number);
+                const char* secName = (g_lang == LANG_EN) ? lvl.asciiEn : lvl.asciiRo;
+                float snW = (float)strlen(secName) * 0.024f;
+                renderLine(secName, -snW * 0.5f, 0.04f, 0.024f, 0.048f,
+                           glm::vec3(0.98f, 0.82f, 0.34f) * alpha);
+
                 snprintf(buf, sizeof(buf), tr(S_EF), s.wave.efScale);
-                float efW = (float)strlen(buf) * 0.032f;
-                renderLine(buf, -efW * 0.5f, 0.03f, 0.032f, 0.064f,
+                float efW = (float)strlen(buf) * 0.030f;
+                renderLine(buf, -efW * 0.5f, -0.02f, 0.030f, 0.060f,
                            EF_COLORS[std::clamp(s.wave.efScale, 0, 5)] * alpha);
 
                 snprintf(buf, sizeof(buf), tr(S_DESTROY_N), s.wave.target);
                 float stW = (float)strlen(buf) * smCW;
-                renderLine(buf, -stW * 0.5f, -0.05f, smCW, smCH,
-                           glm::vec3(0.8f, 0.8f, 0.8f) * alpha);
+                renderLine(buf, -stW * 0.5f, -0.09f, smCW, smCH,
+                           glm::vec3(0.85f, 0.85f, 0.85f) * alpha);
             }
         }
+        } // end if (g_canvasHud)
 
         // Shared centered line + end-of-run stat breakdown
         auto centerLine = [&](const char* txt, float y, float cwv, float chv, glm::vec3 col) {

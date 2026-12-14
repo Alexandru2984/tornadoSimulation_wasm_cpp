@@ -16,6 +16,7 @@
 #include "terrain_noise.h"
 #include "i18n.h"
 #include "font5x7.h"
+#include "levels.h"
 #include <cctype>
 
 static const float EPS = 1e-5f;
@@ -387,6 +388,23 @@ TEST(road_network_and_forest_density_are_finite_and_bounded) {
         ASSERT_TRUE(std::isfinite(f) && f >= 0.0f && f <= 1.0f);
     }
     ASSERT_TRUE(nearRoad > 0);
+}
+
+TEST(levels_progression_and_glyphs_valid) {
+    int prevEf = -1;
+    for (int w = 1; w <= LEVEL_COUNT; ++w) {
+        const LevelSpec& lvl = getLevelSpec(w);
+        ASSERT_TRUE(lvl.wave == w);
+        ASSERT_TRUE(lvl.efScale >= prevEf && lvl.efScale <= 5);
+        prevEf = lvl.efScale;
+        ASSERT_TRUE(lvl.targetWeather >= 0.0f && lvl.targetWeather <= 1.0f);
+        ASSERT_TRUE(lvl.barnWeight + lvl.townWeight <= 1.0f);
+        for (const char* p = lvl.asciiRo; *p; ++p) ASSERT_TRUE(hasGlyph(*p));
+        for (const char* p = lvl.asciiEn; *p; ++p) ASSERT_TRUE(hasGlyph(*p));
+    }
+    // Endless waves cycle high-intensity storm sectors cleanly
+    const LevelSpec& e11 = getLevelSpec(11);
+    ASSERT_TRUE(e11.efScale >= 3);
 }
 
 int main() {
