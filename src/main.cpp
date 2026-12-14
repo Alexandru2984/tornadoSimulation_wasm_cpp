@@ -822,25 +822,27 @@ extern "C" {
         g_canvasHud = (enabled != 0);
     }
     // Compact radar snapshot for the HTML Doppler radar canvas.
-    // Writes triples [nx, nz, kind] into `outBuf` (max `maxItems` triples),
-    // where nx/nz are normalized (-1..1) relative to camera heading & MINIMAP_RADIUS.
+    // Writes triples [nx, nz, kind] into an internal static buffer (or `outBuf` if non-null).
     // Kinds: 1=house, 2=landmark, 3=vehicle, 4=powerup, 5=trail, 6=tornado
+    static float g_radarBuf[180 * 3];
     EMSCRIPTEN_KEEPALIVE int get_radar_snapshot(float* outBuf, int maxItems) {
-        if (!outBuf || maxItems <= 0) return 0;
+        float* dst = outBuf ? outBuf : g_radarBuf;
+        int cap = outBuf ? maxItems : std::min(maxItems > 0 ? maxItems : 180, 180);
+        if (cap <= 0) return 0;
         const auto& s = app;
         int n = 0;
         float yawRad = glm::radians(s.camera.yaw);
         glm::vec2 camFwd(cosf(yawRad), sinf(yawRad));
         glm::vec2 camRgt(-sinf(yawRad), cosf(yawRad));
         auto push = [&](float wx, float wz, float kind) {
-            if (n >= maxItems) return;
+            if (n >= cap) return;
             glm::vec2 d(wx - s.camera.pos.x, wz - s.camera.pos.z);
             float rx = glm::dot(d, camRgt) / MINIMAP_RADIUS;
             float ry = glm::dot(d, camFwd) / MINIMAP_RADIUS;
             if (rx * rx + ry * ry > 1.05f) return;
-            outBuf[n * 3 + 0] = rx;
-            outBuf[n * 3 + 1] = ry;
-            outBuf[n * 3 + 2] = kind;
+            dst[n * 3 + 0] = rx;
+            dst[n * 3 + 1] = ry;
+            dst[n * 3 + 2] = kind;
             ++n;
         };
         for (const auto& tp : s.tornadoTrail) push(tp.x, tp.y, 5.0f);
@@ -856,18 +858,21 @@ extern "C" {
             if (pu.collected) continue;
             push(pu.pos.x, pu.pos.z, 4.0f);
         }
-        if (n < maxItems) {
+        if (n < cap) {
             glm::vec2 d(s.tornadoPos.x - s.camera.pos.x, s.tornadoPos.y - s.camera.pos.z);
             float rx = glm::dot(d, camRgt) / MINIMAP_RADIUS;
             float ry = glm::dot(d, camFwd) / MINIMAP_RADIUS;
             float r2 = rx * rx + ry * ry;
             if (r2 > 0.92f) { float sc = 0.95f / sqrtf(r2); rx *= sc; ry *= sc; }
-            outBuf[n * 3 + 0] = rx;
-            outBuf[n * 3 + 1] = ry;
-            outBuf[n * 3 + 2] = 6.0f;
+            dst[n * 3 + 0] = rx;
+            dst[n * 3 + 1] = ry;
+            dst[n * 3 + 2] = 6.0f;
             ++n;
         }
         return n;
+    }
+    EMSCRIPTEN_KEEPALIVE float get_radar_val(int idx) {
+        return (idx >= 0 && idx < 180 * 3) ? g_radarBuf[idx] : 0.0f;
     }
 }
 #endif

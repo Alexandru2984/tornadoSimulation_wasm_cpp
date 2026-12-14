@@ -8,7 +8,7 @@
     <link rel="canonical" href="https://tornado.micutu.com/">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#0b1020">
+    <meta name="theme-color" content="#0c0e10">
     <meta name="format-detection" content="telephone=no">
 
     <!-- Installable app (PWA) -->
@@ -26,6 +26,7 @@
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Tornada 3D">
     <meta property="og:locale" content="ro_RO">
+    <meta property="og:locale:alternate" content="en_US">
     <meta property="og:url" content="https://tornado.micutu.com/">
     <meta property="og:title" content="Tornada 3D — distruge tot în calea ta">
     <meta property="og:description" content="Joc 3D gratuit în browser: controlezi o tornadă, rași case, mașini și ferme, urci în clasamentul global. Fără instalare, merge și pe telefon.">
@@ -33,7 +34,7 @@
     <meta property="og:image:type" content="image/jpeg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Tornada 3D — o pâlnie de tornadă stilizată pe fundal de furtună">
+    <meta property="og:image:alt" content="Tornada 3D — pâlnie de tornadă trecând printr-un sat 3D sub nori de furtună">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Tornada 3D — distruge tot în calea ta">
     <meta name="twitter:description" content="Joc 3D gratuit în browser: controlezi o tornadă și urci în clasamentul global.">
@@ -123,8 +124,9 @@
     <symbol id="i-medal" viewBox="0 0 24 24"><path d="M8 3h8l-2.2 5.2M10.2 8.2 8 3"/><circle cx="12" cy="14.5" r="5.5"/><path d="m12 11.8.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4M8 14h2M14 14h2M8 17h2"/></symbol>
-    <symbol id="i-tornado" viewBox="0 0 24 24"><path d="M3 5h18M5 9h13M8 13h9M10 17h5M12 21h1.5"/></symbol>
+    <symbol id="i-tornado" viewBox="0 0 24 24"><path d="M3 5c3.5-1.5 14.5-1.5 18 0M5 9.2c3-1.1 11-1.1 14 0M7.5 13.2c2.2-.8 7.2-.8 9.2 0M9.8 17c1.4-.5 3.8-.5 5 0M11.6 20.5h1.8"/></symbol>
     <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><path class="fill" d="M12 3l6.5 17-6.5-4.2L5.5 20z"/></symbol>
 </svg>
 
 <div id="stage">
@@ -161,13 +163,62 @@
         <svg class="icon"><use href="#i-gear"/></svg>
     </button>
 </header>
+
+<!-- Crisp HTML/SVG Storm-Telemetry HUD + Live Doppler Weather Radar -->
+<div id="game-hud" class="game-hud" hidden aria-hidden="true">
+    <div class="hud-panel hud-left">
+        <div class="hud-score-row">
+            <span class="hud-score-val" id="hud-score">0</span>
+            <span class="hud-combo" id="hud-combo" hidden></span>
+        </div>
+        <div class="hud-meta-row" id="hud-counts"></div>
+        <div class="hud-meter-wrap">
+            <span class="hud-scale-tag" id="hud-scale"></span>
+            <div class="hud-bar"><span id="hud-scale-bar"></span></div>
+        </div>
+        <div class="hud-fading" id="hud-fading" hidden></div>
+        <div class="hud-powerups" id="hud-powerups"></div>
+    </div>
+
+    <div class="hud-bearing" id="hud-bearing">
+        <svg class="icon bearing-needle" id="hud-needle"><use href="#i-compass"/></svg>
+        <span id="hud-dist"></span>
+    </div>
+
+    <div class="hud-panel hud-right">
+        <div class="hud-wave-head">
+            <span class="ef-badge" id="hud-ef" data-ef="0">EF0</span>
+            <span class="hud-wave-label" id="hud-wave"></span>
+        </div>
+        <div class="hud-sector" id="hud-sector"></div>
+        <div class="hud-prog-row">
+            <div class="hud-bar"><span id="hud-prog-bar"></span></div>
+            <span class="hud-prog-text" id="hud-prog-text"></span>
+        </div>
+    </div>
+
+    <div class="radar-wrap" id="radar-wrap">
+        <canvas id="radar-canvas" width="256" height="256"></canvas>
+    </div>
+
+    <div class="wave-banner" id="wave-banner" hidden>
+        <div class="wb-kicker" id="wb-kicker"></div>
+        <div class="wb-title" id="wb-title"></div>
+        <div class="wb-meta">
+            <span class="ef-badge" id="wb-ef" data-ef="0">EF0</span>
+            <span class="wb-sub" id="wb-sub"></span>
+        </div>
+    </div>
+</div>
+
 <div id="fps" class="pill fps" hidden aria-hidden="true"></div>
 <div id="rotate-hint" class="pill rotate-hint" aria-hidden="true">Rotește telefonul pe orizontală pentru o vedere mai bună</div>
 
-<!-- Start screen (the attract-mode scene animates behind it) -->
+<!-- Start screen (live 3D storm world breathes behind the left command rail) -->
 <main id="screen-start" class="screen screen-start">
-    <div class="start-wrap">
+    <div class="hero-stage">
         <section class="card start-card" aria-labelledby="title">
+            <div class="eyebrow">SIMULARE 3D · WEBASSEMBLY · EF0–EF5</div>
             <div class="brand">
                 <svg class="icon brand-icon" aria-hidden="true"><use href="#i-tornado"/></svg>
                 <h1 id="title">Tornada 3D</h1>
@@ -209,49 +260,59 @@
             <p class="global-stats" id="global-stats" aria-live="polite"></p>
         </section>
 
+        <a class="scroll-cue" href="#about-dossier">Despre joc</a>
+    </div>
+
+    <div class="dossier-wrap" id="about-dossier">
         <article class="card about">
-            <h2>Despre joc</h2>
-            <p><strong>Tornada 3D</strong> este un joc arcade de distrugere în care tu ești furtuna. Ghidează pâlnia peste o lume generată procedural la infinit — dealuri, lacuri, sate și drumuri — și transformă totul în moloz. Cu cât distrugi mai mult, cu atât tornada crește; dacă stai pe loc, slăbește și se risipește.</p>
-            <p>Jocul este scris în <strong>C++</strong> și rulează în browser prin <strong>WebAssembly</strong> și <strong>WebGL 2</strong>, la fel de fluid pe desktop și pe telefon. Nu necesită instalare, cont sau plugin-uri.</p>
+            <div class="about-grid">
+                <div class="about-col">
+                    <h2>Despre joc</h2>
+                    <p><strong>Tornada 3D</strong> este un joc arcade de distrugere în care tu ești furtuna. Ghidează pâlnia peste o lume generată procedural la infinit — dealuri, lacuri, sate și drumuri — și transformă totul în moloz. Cu cât distrugi mai mult, cu atât tornada crește; dacă stai pe loc, slăbește și se risipește.</p>
+                    <p>Jocul este scris în <strong>C++</strong> și rulează în browser prin <strong>WebAssembly</strong> și <strong>WebGL 2</strong>, la fel de fluid pe desktop și pe telefon. Nu necesită instalare, cont sau plugin-uri.</p>
 
-            <h2>Cum se joacă</h2>
-            <ul class="bullets">
-                <li><strong>Desktop:</strong> mouse-ul ghidează tornada, <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> sau săgețile mișcă camera, click dreapta + drag rotește privirea.</li>
-                <li><strong>Telefon / tabletă:</strong> degetul stâng este joystick-ul de mișcare, degetul drept rotește privirea și ghidează tornada.</li>
-                <li><strong>Gamepad:</strong> stick-ul stâng mișcă camera, stick-ul drept țintește, butoanele LB/RB rotesc privirea.</li>
-                <li>Completează 10 valuri cu scară tot mai mare (EF0–EF5), apoi continuă în mod infinit — sau încearcă Time Attack: cât de mult distrugi în 3 minute.</li>
-                <li>Provocarea zilei: 3 minute pe harta zilei, aceeași pentru toți. Clasamentul ei se reia în fiecare zi la miezul nopții (UTC).</li>
-            </ul>
+                    <h2>Cum se joacă</h2>
+                    <ul class="bullets">
+                        <li><strong>Desktop:</strong> mouse-ul ghidează tornada, <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> sau săgețile mișcă camera, click dreapta + drag rotește privirea.</li>
+                        <li><strong>Telefon / tabletă:</strong> degetul stâng este joystick-ul de mișcare, degetul drept rotește privirea și ghidează tornada.</li>
+                        <li><strong>Gamepad:</strong> stick-ul stâng mișcă camera, stick-ul drept țintește, butoanele LB/RB rotesc privirea.</li>
+                        <li>Completează 10 valuri cu scară tot mai mare (EF0–EF5), apoi continuă în mod infinit — sau încearcă Time Attack: cât de mult distrugi în 3 minute.</li>
+                        <li>Provocarea zilei: 3 minute pe harta zilei, aceeași pentru toți. Clasamentul ei se reia în fiecare zi la miezul nopții (UTC).</li>
+                    </ul>
+                </div>
 
-            <h2>Funcționalități</h2>
-            <ul class="bullets">
-                <li>Lume procedurală infinită, ciclu zi/noapte și vreme dinamică: ploaie, fulgere și cer senin.</li>
-                <li>Șase power-up-uri: viteză, mărime dublă, magnet, scut, scor ×2 și înghețarea timpului.</li>
-                <li>Vaci, oi, mașini și păsări care fug de tornadă, combo-uri și multiplicatori de scor.</li>
-                <li>Clasament global pe moduri, dificultate și perioadă (azi, săptămâna aceasta, luna aceasta, tot timpul).</li>
-                <li>Se poate instala ca aplicație și se joacă și offline.</li>
-                <li>Accesibil: mod cu mișcare redusă (fără tremurul camerei, fulgere atenuate), suport pentru tastatură și gamepad.</li>
-                <li>Provocarea zilei: în fiecare zi o lume nouă, aceeași pentru toți jucătorii, cu clasamentul ei.</li>
-                <li>Disponibil în română și engleză.</li>
-            </ul>
+                <div class="about-col">
+                    <h2>Funcționalități</h2>
+                    <ul class="bullets">
+                        <li>Lume procedurală infinită, ciclu zi/noapte și vreme dinamică: ploaie, fulgere și cer senin.</li>
+                        <li>Șase power-up-uri: viteză, mărime dublă, magnet, scut, scor ×2 și înghețarea timpului.</li>
+                        <li>Vaci, oi, mașini și păsări care fug de tornadă, combo-uri și multiplicatori de scor.</li>
+                        <li>Clasament global pe moduri, dificultate și perioadă (azi, săptămâna aceasta, luna aceasta, tot timpul).</li>
+                        <li>Se poate instala ca aplicație și se joacă și offline.</li>
+                        <li>Accesibil: mod cu mișcare redusă (fără tremurul camerei, fulgere atenuate), suport pentru tastatură și gamepad.</li>
+                        <li>Provocarea zilei: în fiecare zi o lume nouă, aceeași pentru toți jucătorii, cu clasamentul ei.</li>
+                        <li>Disponibil în română și engleză.</li>
+                    </ul>
 
-            <h2>Întrebări frecvente</h2>
-            <details>
-                <summary>Este gratuit?</summary>
-                <p>Da. Jocul este gratuit, fără reclame și fără cont.</p>
-            </details>
-            <details>
-                <summary>De ce nu pornește jocul?</summary>
-                <p>Jocul are nevoie de WebGL 2, disponibil în versiunile recente de Chrome, Edge, Firefox și Safari. Dacă accelerarea hardware este dezactivată în browser, activeaz-o și reîncarcă pagina.</p>
-            </details>
-            <details>
-                <summary>Ce date salvați?</summary>
-                <p>Nu folosim cookie-uri. Setările, scorurile locale, statisticile și realizările rămân în browserul tău. În clasamentul global ajung doar numele pe care îl alegi, scorul și statisticile rundei. Traficul este măsurat agregat, fără cookie-uri, prin Cloudflare Web Analytics.</p>
-            </details>
-            <details>
-                <summary>Cum îmi păstrez numele pe alt dispozitiv?</summary>
-                <p>Primul scor trimis cu un nume îl rezervă pentru dispozitivul tău. În Setări găsești codul de profil, pe care îl poți importa pe alt dispozitiv.</p>
-            </details>
+                    <h2>Întrebări frecvente</h2>
+                    <details>
+                        <summary>Este gratuit?</summary>
+                        <p>Da. Jocul este gratuit, fără reclame și fără cont.</p>
+                    </details>
+                    <details>
+                        <summary>De ce nu pornește jocul?</summary>
+                        <p>Jocul are nevoie de WebGL 2, disponibil în versiunile recente de Chrome, Edge, Firefox și Safari. Dacă accelerarea hardware este dezactivată în browser, activeaz-o și reîncarcă pagina.</p>
+                    </details>
+                    <details>
+                        <summary>Ce date salvați?</summary>
+                        <p>Nu folosim cookie-uri. Setările, scorurile locale, statisticile și realizările rămân în browserul tău. În clasamentul global ajung doar numele pe care îl alegi, scorul și statisticile rundei. Traficul este măsurat agregat, fără cookie-uri, prin Cloudflare Web Analytics.</p>
+                    </details>
+                    <details>
+                        <summary>Cum îmi păstrez numele pe alt dispozitiv?</summary>
+                        <p>Primul scor trimis cu un nume îl rezervă pentru dispozitivul tău. În Setări găsești codul de profil, pe care îl poți importa pe alt dispozitiv.</p>
+                    </details>
+                </div>
+            </div>
 
             <footer class="about-footer">
                 <span>Cod sursă pe <a href="https://github.com/Alexandru2984/tornadoSimulation_wasm_cpp" rel="noopener">GitHub</a></span>
@@ -371,10 +432,10 @@
     <dl class="stat-grid" id="profile-stats"></dl>
     <div class="skin-box">
         <div class="ach-head">
-            <h3>Stil tornadă</h3>
+            <h3 id="profile-skin-label">Stil tornadă</h3>
             <span class="muted" id="skin-hint"></span>
         </div>
-        <div class="skin-grid" id="profile-skins" role="radiogroup" aria-label="Stil tornadă"></div>
+        <div class="skin-grid" id="profile-skins" role="radiogroup" aria-labelledby="profile-skin-label"></div>
     </div>
     <div class="ach-head">
         <h3>Realizări</h3>

@@ -15,8 +15,17 @@
     var STAT = {
         SCORE: 0, WAVE: 1, HOUSES: 2, TREES: 3, PROPS: 4, ANIMALS: 5, VEHICLES: 6,
         BIRDS: 7, MAX_COMBO: 8, RUN_TIME: 9, MODE: 10, DIFFICULTY: 11, ENDLESS: 12,
-        DESTROYED: 13, PHASE: 14, TORNADO_X10: 15, EF_SCALE: 16
+        DESTROYED: 13, PHASE: 14, TORNADO_X10: 15, EF_SCALE: 16,
+        WAVE_DESTROYED: 17, WAVE_TARGET: 18, COMBO_COUNT: 19, COMBO_MULT_X10: 20,
+        TA_REMAINING_X10: 21, FADE_PCT: 22, WEATHER_PCT: 23, ANNOUNCE_PCT: 24,
+        TOR_DIST_M: 25, TOR_BEARING_DEG: 26, PU_MASK: 27
     };
+    var SECTORS = [
+        'Pășunea Lină', 'Valea Fermei', 'Drumul Județean', 'Pădurea de Brazi',
+        'Satul de pe Lac', 'Câmpia Silozurilor', 'Cartierul de Vest',
+        'Creasta Furtunii', 'Orașul Vechi', 'Ochiul Apocalipsei'
+    ];
+    var POWERUP_NAMES = ['Viteză', 'Mărime ×2', 'Magnet', 'Scut', 'Scor ×2', 'Îngheț'];
     var SKINS = [
         { id: 0, name: 'Furtună', req: 0 },
         { id: 1, name: 'Foc', req: 3 },
@@ -121,6 +130,9 @@
                   '#end-title, #end-sub, #end-score, #end-stats, #end-unlocks, #submit-status, #btn-submit, ' +
                   '#scores-body, #scores-status, #profile-since, #profile-stats, #ach-list, #ach-count, ' +
                   '#profile-skins, #settings-skins, #skin-hint, ' +
+                  '#hud-score, #hud-combo, #hud-counts, #hud-scale, #hud-fading, #hud-powerups, ' +
+                  '#hud-dist, #hud-ef, #hud-wave, #hud-sector, #hud-prog-text, ' +
+                  '#wb-kicker, #wb-title, #wb-ef, #wb-sub, ' +
                   '#fps, #volume-out, #toasts, #btn-pause, #btn-fullscreen';
     var I18N_ATTRS = ['aria-label', 'title', 'placeholder'];
     var originals = new WeakMap();        // text node -> Romanian text, element -> {attr: text}
@@ -533,7 +545,9 @@
         state.inRun = on;
         document.body.classList.toggle('in-run', on);
         $('#hud').hidden = !on;
+        $('#game-hud').hidden = !on;
         $('#touch-layer').hidden = !(on && IS_TOUCH);
+        if (!on) $('#wave-banner').hidden = true;
     }
 
     function startRun(mode) {
@@ -1102,40 +1116,51 @@
         var ctx = c.getContext('2d');
         if (!ctx) return;
 
-        // Background gradient
-        var bg = ctx.createRadialGradient(W * 0.78, H * 0.3, 40, W * 0.6, H * 0.5, W * 0.9);
-        bg.addColorStop(0, '#233f78');
-        bg.addColorStop(0.5, '#0f1932');
-        bg.addColorStop(1, '#070b17');
+        // Severe Weather Field Dossier background
+        var bg = ctx.createRadialGradient(W * 0.78, H * 0.35, 30, W * 0.65, H * 0.5, W * 0.9);
+        bg.addColorStop(0, '#22282d');
+        bg.addColorStop(0.55, '#12161a');
+        bg.addColorStop(1, '#090b0d');
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, W, H);
 
-        // Stylized tornado funnel bars on the right
-        var bars = [[820, 110, 290], [855, 175, 220], [888, 240, 160], [920, 305, 105], [945, 370, 62], [964, 430, 28]];
-        ctx.strokeStyle = 'rgba(92, 200, 255, 0.32)';
-        ctx.lineWidth = 22;
-        ctx.lineCap = 'round';
-        bars.forEach(function (b) {
-            ctx.beginPath();
-            ctx.moveTo(b[0], b[1]);
-            ctx.lineTo(b[0] + b[2], b[1]);
-            ctx.stroke();
+        // Top signal-amber warning rule
+        ctx.fillStyle = '#e9a229';
+        ctx.fillRect(0, 0, W, 8);
+
+        // Doppler radar concentric rings motif on the right
+        var rx = 980, ry = 315;
+        ctx.strokeStyle = 'rgba(72, 199, 142, 0.16)';
+        ctx.lineWidth = 2;
+        [68, 134, 200].forEach(function (r) {
+            ctx.beginPath(); ctx.arc(rx, ry, r, 0, Math.PI * 2); ctx.stroke();
         });
+        ctx.beginPath();
+        ctx.moveTo(rx - 210, ry); ctx.lineTo(rx + 210, ry);
+        ctx.moveTo(rx, ry - 210); ctx.lineTo(rx, ry + 210);
+        ctx.stroke();
+        var sweep = ctx.createRadialGradient(rx, ry, 4, rx, ry, 200);
+        sweep.addColorStop(0, 'rgba(233, 162, 41, 0.42)');
+        sweep.addColorStop(1, 'rgba(72, 199, 142, 0)');
+        ctx.fillStyle = sweep;
+        ctx.beginPath(); ctx.moveTo(rx, ry); ctx.arc(rx, ry, 200, -1.1, -0.3); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#f6ba49';
+        ctx.beginPath(); ctx.arc(rx, ry, 10, 0, Math.PI * 2); ctx.fill();
 
         // Header brand + board
-        ctx.fillStyle = '#5cc8ff';
-        ctx.font = '700 28px system-ui, -apple-system, sans-serif';
-        ctx.fillText(t('Tornada 3D') + ' · ' + boardLabel(st.mode, st.difficulty, st.day), 72, 86);
+        ctx.fillStyle = '#f6ba49';
+        ctx.font = '700 24px ui-monospace, Menlo, Consolas, monospace';
+        ctx.fillText((t('Tornada 3D') + ' · ' + boardLabel(st.mode, st.difficulty, st.day)).toUpperCase(), 72, 82);
 
         // Player name + score
         var who = cleanNameInput($('#end-name')) || playerName() || t('ANONIM');
-        ctx.fillStyle = '#9aabcc';
-        ctx.font = '600 26px system-ui, -apple-system, sans-serif';
-        ctx.fillText(who, 72, 134);
+        ctx.fillStyle = '#9ba4aa';
+        ctx.font = '600 24px system-ui, -apple-system, sans-serif';
+        ctx.fillText(who, 72, 128);
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '800 104px system-ui, -apple-system, sans-serif';
-        ctx.fillText(fmt(st.score) + ' ' + t('puncte'), 72, 240);
+        ctx.fillStyle = '#f3efe6';
+        ctx.font = '800 98px ui-monospace, Menlo, Consolas, monospace';
+        ctx.fillText(fmt(st.score) + ' ' + t('puncte'), 72, 232);
 
         // Stats grid (2 rows x 4 columns)
         var pace = st.time > 0 ? Math.round(st.score / st.time) : st.score;
@@ -1147,26 +1172,26 @@
         ];
         cells.forEach(function (cell, i) {
             var col = i % 4, row = (i / 4) | 0;
-            var x = 72 + col * 186, y = 290 + row * 110;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-            ctx.strokeStyle = 'rgba(150, 190, 255, 0.22)';
-            ctx.lineWidth = 2;
+            var x = 72 + col * 184, y = 286 + row * 108;
+            ctx.fillStyle = 'rgba(243, 239, 230, 0.045)';
+            ctx.strokeStyle = 'rgba(235, 228, 214, 0.18)';
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(x, y, 170, 92, 14);
-            else ctx.rect(x, y, 170, 92);
+            if (ctx.roundRect) ctx.roundRect(x, y, 168, 90, 6);
+            else ctx.rect(x, y, 168, 90);
             ctx.fill();
             ctx.stroke();
 
-            ctx.fillStyle = '#9aabcc';
-            ctx.font = '600 18px system-ui, -apple-system, sans-serif';
-            ctx.fillText(cell[0].toUpperCase(), x + 16, y + 32);
-            ctx.fillStyle = '#e9effc';
-            ctx.font = '700 30px system-ui, -apple-system, sans-serif';
-            ctx.fillText(String(cell[1]), x + 16, y + 72);
+            ctx.fillStyle = '#9ba4aa';
+            ctx.font = '700 16px ui-monospace, Menlo, Consolas, monospace';
+            ctx.fillText(cell[0].toUpperCase(), x + 14, y + 30);
+            ctx.fillStyle = '#f3efe6';
+            ctx.font = '700 28px ui-monospace, Menlo, Consolas, monospace';
+            ctx.fillText(String(cell[1]), x + 14, y + 70);
         });
 
-        ctx.fillStyle = '#5cc8ff';
-        ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = '#e9a229';
+        ctx.font = '700 22px ui-monospace, Menlo, Consolas, monospace';
         ctx.fillText('tornado.micutu.com', 72, 574);
 
         var a = document.createElement('a');
@@ -1570,12 +1595,253 @@
         else if (pad.looking) { call('touch_set_look', 0, 0, 0); pad.looking = false; }
     }
 
+    // ── Storm-Telemetry HTML/SVG HUD & Live Doppler Weather Radar ─────
+    var hudState = { lastUpdate: 0, lastRadar: 0, puHtml: '' };
+    var radarCanvas = $('#radar-canvas');
+    var radarCtx = radarCanvas ? radarCanvas.getContext('2d') : null;
+
+    function sectorNameForWave(waveNum) {
+        if (waveNum <= 1) return t(SECTORS[0]);
+        if (waveNum <= SECTORS.length) return t(SECTORS[waveNum - 1]);
+        return t(SECTORS[5 + ((waveNum - 1) % 5)]);
+    }
+
+    function updateStormHud(ts) {
+        if (!state.inRun || !state.ready) return;
+        if (ts - hudState.lastUpdate < 55) return; // ~18 Hz DOM updates (silky, zero jank)
+        hudState.lastUpdate = ts;
+
+        var p = phase();
+        var score = stat(STAT.SCORE);
+        var houses = stat(STAT.HOUSES), trees = stat(STAT.TREES), props = stat(STAT.PROPS);
+        var scaleX10 = stat(STAT.TORNADO_X10);
+        var ef = clamp(stat(STAT.EF_SCALE), 0, 5);
+        var combo = stat(STAT.COMBO_COUNT);
+        var comboMultX10 = stat(STAT.COMBO_MULT_X10);
+        var waveNum = Math.max(1, stat(STAT.WAVE));
+        var waveDest = stat(STAT.WAVE_DESTROYED);
+        var waveTgt = Math.max(1, stat(STAT.WAVE_TARGET));
+        var mode = stat(STAT.MODE);
+        var endless = stat(STAT.ENDLESS) !== 0;
+        var fadePct = stat(STAT.FADE_PCT);
+        var distM = stat(STAT.TOR_DIST_M);
+        var bearing = stat(STAT.TOR_BEARING_DEG);
+        var puMask = stat(STAT.PU_MASK);
+
+        $('#hud-score').textContent = fmt(score);
+
+        var comboEl = $('#hud-combo');
+        if (combo > 0) {
+            comboEl.hidden = false;
+            comboEl.textContent = '×' + combo + ' · ' + (comboMultX10 / 10).toFixed(1) + '×';
+        } else {
+            comboEl.hidden = true;
+        }
+
+        $('#hud-counts').textContent = t('Case {h} · Copaci {tr} · Alte {o}', { h: houses, tr: trees, o: props });
+        $('#hud-scale').textContent = t('Vârtej ×{s}', { s: (scaleX10 / 10).toFixed(1) });
+        var scaleFrac = clamp(((scaleX10 / 10) - 0.4) / 2.6, 0.04, 1);
+        $('#hud-scale-bar').style.width = Math.round(scaleFrac * 100) + '%';
+
+        var fadeEl = $('#hud-fading');
+        if (p === PHASE.PLAYING && fadePct > 4) {
+            fadeEl.hidden = false;
+            fadeEl.textContent = t('Tornada slăbește ({p}%)', { p: fadePct });
+        } else {
+            fadeEl.hidden = true;
+        }
+
+        // Active power-ups chips
+        var puParts = [];
+        if (puMask) {
+            for (var i = 0; i < POWERUP_NAMES.length; i++) {
+                if (puMask & (1 << i)) {
+                    var rem = call('get_powerup_remaining', i) | 0;
+                    if (rem > 0) puParts.push(t(POWERUP_NAMES[i]) + ' ' + (rem / 10).toFixed(1) + 's');
+                }
+            }
+        }
+        var puSig = puParts.join('|');
+        if (puSig !== hudState.puHtml) {
+            hudState.puHtml = puSig;
+            var puBox = $('#hud-powerups');
+            puBox.textContent = '';
+            puParts.forEach(function (txt) {
+                var span = document.createElement('span');
+                span.className = 'pu-chip';
+                span.textContent = txt;
+                puBox.appendChild(span);
+            });
+        }
+
+        // Compass bearing + distance
+        $('#hud-needle').style.transform = 'rotate(' + bearing + 'deg)';
+        $('#hud-dist').textContent = distM + 'm';
+
+        // Top-right EF rating + sector / wave progress or Time Attack clock
+        var efEl = $('#hud-ef');
+        efEl.textContent = t('EF{n}', { n: ef });
+        efEl.dataset.ef = String(ef);
+
+        if (mode === 1 || mode === DAILY) {
+            var remSec = Math.ceil(stat(STAT.TA_REMAINING_X10) / 10);
+            $('#hud-wave').textContent = fmtTime(remSec);
+            $('#hud-sector').textContent = t(mode === DAILY ? 'Provocarea zilei' : 'Time Attack');
+            var tFrac = clamp(remSec / 180, 0, 1);
+            $('#hud-prog-bar').style.width = Math.round(tFrac * 100) + '%';
+            $('#hud-prog-text').textContent = Math.round(tFrac * 100) + '%';
+        } else {
+            $('#hud-wave').textContent = endless
+                ? t('Val {w} · Infinit', { w: waveNum })
+                : t('Val {w}/10', { w: waveNum });
+            $('#hud-sector').textContent = sectorNameForWave(waveNum);
+            var wFrac = clamp(waveDest / waveTgt, 0, 1);
+            $('#hud-prog-bar').style.width = Math.round(wFrac * 100) + '%';
+            $('#hud-prog-text').textContent = waveDest + '/' + waveTgt;
+        }
+
+        // Wave / sector entrance banner
+        var banner = $('#wave-banner');
+        if (p === PHASE.ANNOUNCE) {
+            banner.hidden = false;
+            var pct = stat(STAT.ANNOUNCE_PCT);
+            var alpha = pct > 80 ? clamp((100 - pct) / 20, 0, 1) : clamp(pct / 12, 0.2, 1);
+            banner.style.opacity = String(alpha);
+            var wbEf = $('#wb-ef');
+            wbEf.textContent = t('EF{n}', { n: ef });
+            wbEf.dataset.ef = String(ef);
+            if (mode === 1 || mode === DAILY) {
+                $('#wb-kicker').textContent = t(mode === DAILY ? 'Provocarea zilei' : 'Time Attack');
+                $('#wb-title').textContent = t('3 minute · scor maxim');
+                $('#wb-sub').textContent = t('Distruge cât mai mult');
+            } else {
+                $('#wb-kicker').textContent = t('Valul {w}', { w: waveNum });
+                $('#wb-title').textContent = sectorNameForWave(waveNum);
+                $('#wb-sub').textContent = t('Distruge {n} obiecte', { n: waveTgt });
+            }
+        } else {
+            banner.hidden = true;
+        }
+    }
+
+    function drawDopplerRadar(ts) {
+        if (!state.inRun || !state.ready || !radarCtx) return;
+        if (ts - hudState.lastRadar < 36) return; // ~28 Hz radar sweep
+        hudState.lastRadar = ts;
+
+        var ctx = radarCtx;
+        var W = radarCanvas.width, H = radarCanvas.height;
+        var cx = W * 0.5, cy = H * 0.5, R = W * 0.46;
+
+        ctx.clearRect(0, 0, W, H);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.clip();
+
+        // Dark meteorological phosphor background
+        var g = ctx.createRadialGradient(cx, cy, 4, cx, cy, R);
+        g.addColorStop(0, '#0f1c17');
+        g.addColorStop(1, '#070b0a');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+
+        // Camera forward FOV cone
+        ctx.fillStyle = 'rgba(72, 199, 142, 0.08)';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, R, -Math.PI * 0.5 - 0.44, -Math.PI * 0.5 + 0.44);
+        ctx.closePath();
+        ctx.fill();
+
+        // Range rings & crosshairs
+        ctx.strokeStyle = 'rgba(72, 199, 142, 0.19)';
+        ctx.lineWidth = 1.2;
+        [0.33, 0.66, 0.99].forEach(function (f) {
+            ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, Math.PI * 2); ctx.stroke();
+        });
+        ctx.beginPath();
+        ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+        ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+        ctx.stroke();
+
+        // Rotating Doppler sweep beam (paused when reduced motion is enabled)
+        if (!settings.reducedMotion) {
+            var ang = (ts * 0.0022) % (Math.PI * 2);
+            ctx.fillStyle = 'rgba(72, 199, 142, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.arc(cx, cy, R, ang - 0.55, ang);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(72, 199, 142, 0.55)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R);
+            ctx.stroke();
+        }
+
+        // Plot live world targets from WASM radar snapshot
+        var count = call('get_radar_snapshot', 0, 180) | 0;
+        var getVal = M('get_radar_val');
+        if (count > 0 && getVal) {
+            for (var i = 0; i < count; i++) {
+                var nx = getVal(i * 3);
+                var ny = getVal(i * 3 + 1);
+                var kind = getVal(i * 3 + 2) | 0;
+                var px = cx + nx * R;
+                var py = cy - ny * R;
+                if (kind === 5) {
+                    // Tornado swath trail
+                    ctx.fillStyle = 'rgba(233, 162, 41, 0.25)';
+                    ctx.fillRect(px - 2, py - 2, 4, 4);
+                } else if (kind === 1) {
+                    // Houses / barns
+                    ctx.fillStyle = 'rgba(224, 108, 84, 0.85)';
+                    ctx.fillRect(px - 2.2, py - 2.2, 4.4, 4.4);
+                } else if (kind === 2) {
+                    // Signature Landmark (Silo / Water Tower) — bright gold diamond!
+                    ctx.fillStyle = '#f6ba49';
+                    ctx.beginPath();
+                    ctx.moveTo(px, py - 5); ctx.lineTo(px + 5, py);
+                    ctx.lineTo(px, py + 5); ctx.lineTo(px - 5, py);
+                    ctx.closePath(); ctx.fill();
+                } else if (kind === 3) {
+                    // Vehicles
+                    ctx.fillStyle = '#7bb4f0';
+                    ctx.beginPath(); ctx.arc(px, py, 2.5, 0, Math.PI * 2); ctx.fill();
+                } else if (kind === 4) {
+                    // Power-ups
+                    ctx.fillStyle = '#5ee8b7';
+                    ctx.beginPath(); ctx.arc(px, py, 3.6, 0, Math.PI * 2); ctx.fill();
+                } else if (kind === 6) {
+                    // Active Tornado Vortex Core!
+                    ctx.strokeStyle = 'rgba(246, 186, 73, 0.9)';
+                    ctx.lineWidth = 2.2;
+                    ctx.beginPath(); ctx.arc(px, py, 8.5, 0, Math.PI * 2); ctx.stroke();
+                    ctx.fillStyle = '#fff5dc';
+                    ctx.beginPath(); ctx.arc(px, py, 3.8, 0, Math.PI * 2); ctx.fill();
+                }
+            }
+        }
+
+        // Camera origin center dot
+        ctx.fillStyle = '#48c78e';
+        ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+    }
+
     function pageLoop(ts) {
         requestAnimationFrame(pageLoop);
         if (!state.ready) return;
         var dt = perf.last ? Math.min(0.1, (ts - perf.last) / 1000) : 0.016;
         perf.last = ts;
         if (state.gamepad) pollGamepad(dt);
+        if (state.inRun) {
+            updateStormHud(ts);
+            drawDopplerRadar(ts);
+        }
 
         if (!perf.t0) perf.t0 = ts;
         perf.frames++;
@@ -1650,6 +1916,7 @@
     function onReady() {
         state.ready = true;
         applyAll();
+        call('set_canvas_hud', 0);
         $('#loader').classList.add('done');
         $('#btn-play').disabled = false;
         $('#btn-timeattack').disabled = false;
