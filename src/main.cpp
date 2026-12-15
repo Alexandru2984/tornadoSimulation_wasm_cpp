@@ -413,8 +413,10 @@ struct AppState {
     std::vector<Debris> debrisPieces;
     SimpleModel debrisCube;
 
-    // Weather
+    // Weather & 3D branching lightning bolts
     LightningState lightning;
+    GLuint boltVAO = 0, boltVBO = 0;
+    GLsizei boltVertCount = 0;
     std::vector<RainParticle> rainDrops;
     GLuint rainVAO = 0, rainVBO = 0;
     std::vector<float> rainBuf;
@@ -2223,15 +2225,71 @@ static void main_loop() {
         else { ++it; }
     }
 
-    // ── Lightning (only during stormy weather; more frequent when intense) ──
+    // ── Lightning (only during stormy weather; spawns a real 3D jagged forked bolt!) ──
+    auto spawnLightningBolt = [&](const glm::vec2& aroundXZ) {
+        if (!s.boltVBO) return;
+        float ang = s.rnd01(s.rng) * 6.2831853f;
+        float dist = 9.0f + s.rnd01(s.rng) * 26.0f;
+        float sx = aroundXZ.x + cosf(ang) * dist;
+        float sz = aroundXZ.y + sinf(ang) * dist;
+        float groundY = std::max(getTerrainHeight(sx, sz), WATER_LEVEL);
+        float topY = 18.0f;
+
+        std::vector<SceneVert> bv;
+        bv.reserve(512);
+        auto addSegmentQuad = [&](const glm::vec3& a, const glm::vec3& b, float halfW, const glm::vec3& col) {
+            glm::vec3 d = b - a;
+            float len = glm::length(d);
+            if (len < 1e-4f) return;
+            glm::vec3 dir = d / len;
+            glm::vec3 toCam = glm::normalize(s.camera.pos - (a + b) * 0.5f);
+            glm::vec3 side = glm::cross(dir, toCam);
+            float sl = glm::length(side);
+            side = (sl > 1e-4f) ? (side / sl * halfW) : glm::vec3(halfW, 0.0f, 0.0f);
+            glm::vec3 n = toCam;
+            SceneVert v0{a - side, n, col}, v1{a + side, n, col};
+            SceneVert v2{b + side, n, col}, v3{b - side, n, col};
+            bv.push_back(v0); bv.push_back(v1); bv.push_back(v2);
+            bv.push_back(v0); bv.push_back(v2); bv.push_back(v3);
+        };
+
+        // Main jagged sky-to-ground trunk (14 segments) + 3 forked side branches
+        glm::vec3 cur(sx + (s.rnd01(s.rng) - 0.5f) * 3.5f, topY, sz + (s.rnd01(s.rng) - 0.5f) * 3.5f);
+        const int steps = 14;
+        for (int i = 1; i <= steps; ++i) {
+            float f = (float)i / (float)steps;
+            glm::vec3 next(
+                sx + (s.rnd01(s.rng) - 0.5f) * 3.0f * (1.0f - f * 0.85f),
+                glm::mix(topY, groundY, f),
+                sz + (s.rnd01(s.rng) - 0.5f) * 3.0f * (1.0f - f * 0.85f)
+            );
+            addSegmentQuad(cur, next, 0.14f * (1.0f - f * 0.35f), glm::vec3(1.8f, 2.0f, 2.6f));
+            // Forked sub-branch off mid-altitude nodes
+            if (i == 4 || i == 7 || i == 10) {
+                glm::vec3 bCur = next;
+                glm::vec3 bDir((s.rnd01(s.rng) - 0.5f) * 3.2f, -1.6f, (s.rnd01(s.rng) - 0.5f) * 3.2f);
+                for (int k = 0; k < 4; ++k) {
+                    glm::vec3 bNext = bCur + bDir * 0.68f + glm::vec3((s.rnd01(s.rng) - 0.5f) * 0.9f, -0.4f, (s.rnd01(s.rng) - 0.5f) * 0.9f);
+                    addSegmentQuad(bCur, bNext, 0.065f * (1.0f - k * 0.2f), glm::vec3(1.1f, 1.4f, 2.2f));
+                    bCur = bNext;
+                }
+            }
+            cur = next;
+        }
+        s.boltVertCount = (GLsizei)bv.size();
+        glBindBuffer(GL_ARRAY_BUFFER, s.boltVBO);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(bv.size() * sizeof(SceneVert)), bv.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    };
+
     s.lightning.nextFlash -= dt;
     if (s.lightning.nextFlash <= 0.0f) {
-        if (s.weatherIntensity > 0.45f) {
-            s.lightning.intensity = 0.7f + s.rnd01(s.rng) * 0.3f;
+        if (s.weatherIntensity > 0.42f) {
+            s.lightning.intensity = 0.78f + s.rnd01(s.rng) * 0.28f;
+            spawnLightningBolt(s.tornadoPos);
             playThunderSound();
             s.shakeAmp = std::min(s.shakeAmp + 0.04f, 0.3f);
         }
-        // Stormier → shorter gap; scale the interval down as intensity rises
         float stormScale = 1.0f / std::max(0.3f, s.weatherIntensity);
         s.lightning.nextFlash = (LIGHTNING_MIN_INTERVAL +
             s.rnd01(s.rng) * (LIGHTNING_MAX_INTERVAL - LIGHTNING_MIN_INTERVAL)) * stormScale;
@@ -2959,8 +3017,8 @@ static void main_loop() {
         float tornadoTerrainY = getTerrainHeight(s.tornadoPos.x, s.tornadoPos.y);
         glm::mat4 model = glm::translate(glm::mat4(1.0f),
                               glm::vec3(s.tornadoPos.x, tornadoTerrainY - 0.15f, s.tornadoPos.y));
-        // Tall dramatic funnel column reaching high toward the overhead supercell deck
-        float hScale = std::max(s.tornadoScale, 0.85f);
+        // Tall dramatic funnel column reaching cleanly up into the supercell wall cloud
+        float hScale = std::max(s.tornadoScale, 0.92f);
         model = glm::scale(model, glm::vec3(s.tornadoScale, hScale, s.tornadoScale));
         glm::mat3 nm = normalMat3(model);
 
@@ -2970,34 +3028,77 @@ static void main_loop() {
         glDepthMask(GL_FALSE);
         glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
         glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-        glUniform1i(mu.objType, 4);
         glUniform1i(mu.hasAlbedo, 0);
 
-        // Pass 1: Inner dense turbulent core
+        // Pass 1: Inner dense turbulent core (uObjType == 0 -> full vertical column, no skirt cutoff!)
+        glUniform1i(mu.objType, 0);
         if (s.tornadoCoreVAO) {
             glUniform1f(mu.enableSwirl, 2.0f);
-            glm::vec3 coreTint = tornadoTint * 0.62f;
+            glm::vec3 coreTint = tornadoTint * 0.56f;
             glUniform3fv(mu.tint, 1, glm::value_ptr(coreTint));
-            glUniform1f(mu.opacity, 0.88f);
+            glUniform1f(mu.opacity, 0.94f);
             glBindVertexArray(s.tornadoCoreVAO);
             glDrawElements(GL_TRIANGLES, s.tornadoCoreIndexCount, GL_UNSIGNED_INT, nullptr);
         }
 
-        // Pass 2: Outer swirling condensation sheath + flared wall-cloud collar
+        // Pass 2: Outer swirling condensation sheath + flared wall-cloud collar (uObjType == 0)
         glUniform1f(mu.enableSwirl, 1.0f);
         glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint));
-        glUniform1f(mu.opacity, 0.74f + 0.18f * ef);
+        glUniform1f(mu.opacity, 0.84f + 0.14f * ef);
         glBindVertexArray(s.tornadoVAO);
         glDrawElements(GL_TRIANGLES, s.tornadoIndexCount, GL_UNSIGNED_INT, nullptr);
 
-        // Pass 3: Wide billowing ground debris / dust skirt hugging terrain
+        // Pass 2b: Orbiting multi-vortex suction sub-funnels on intense EF2–EF5 storms!
+        int subCount = (s.wave.efScale >= 4) ? 3 : (s.wave.efScale >= 2 ? 2 : 0);
+        if (subCount > 0 && s.tornadoCoreVAO) {
+            glUniform1f(mu.enableSwirl, 2.0f);
+            glUniform3fv(mu.tint, 1, glm::value_ptr(tornadoTint * 0.78f));
+            glUniform1f(mu.opacity, 0.55f + 0.15f * ef);
+            glBindVertexArray(s.tornadoCoreVAO);
+            for (int sv = 0; sv < subCount; ++sv) {
+                float orbA = t * (2.6f + 0.35f * sv) + (float)sv * (6.2831853f / subCount);
+                float orbR = (1.15f + 0.35f * ef) * s.tornadoScale;
+                glm::mat4 sm = glm::translate(glm::mat4(1.0f),
+                    glm::vec3(s.tornadoPos.x + cosf(orbA) * orbR, tornadoTerrainY - 0.10f,
+                              s.tornadoPos.y + sinf(orbA) * orbR));
+                sm = glm::scale(sm, glm::vec3(s.tornadoScale * 0.38f, hScale * 0.88f, s.tornadoScale * 0.38f));
+                glm::mat3 snm = normalMat3(sm);
+                glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(sm));
+                glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(snm));
+                glDrawElements(GL_TRIANGLES, s.tornadoCoreIndexCount, GL_UNSIGNED_INT, nullptr);
+            }
+            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
+            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
+        }
+
+        // Pass 3: Wide churning ground debris / dust skirt (uObjType == 4 -> smooth bell-curve top fade!)
         if (s.tornadoDustVAO) {
+            glUniform1i(mu.objType, 4);
             glUniform1f(mu.enableSwirl, 3.0f);
-            glm::vec3 dustTint = glm::mix(glm::vec3(0.45f, 0.37f, 0.28f), tornadoTint, sk == 0 ? 0.25f : 0.65f);
+            glm::vec3 dustTint = glm::mix(glm::vec3(0.42f, 0.34f, 0.25f), tornadoTint, sk == 0 ? 0.20f : 0.65f);
             glUniform3fv(mu.tint, 1, glm::value_ptr(dustTint));
-            glUniform1f(mu.opacity, 0.62f + 0.22f * ef);
+            glUniform1f(mu.opacity, 0.68f + 0.20f * ef);
             glBindVertexArray(s.tornadoDustVAO);
             glDrawElements(GL_TRIANGLES, s.tornadoDustIndexCount, GL_UNSIGNED_INT, nullptr);
+        }
+
+        // Pass 4: 3D Jagged Branching Lightning Bolt during active strikes!
+        if (s.lightning.intensity > 0.14f && s.boltVAO && s.boltVertCount > 0) {
+            glDisable(GL_CULL_FACE);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE); // electric additive glow!
+            glUniform1i(mu.objType, 8);
+            glUniform1f(mu.enableSwirl, 0.0f);
+            glm::mat4 id(1.0f);
+            glm::mat3 id3(1.0f);
+            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(id));
+            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(id3));
+            // Realistic double-stroke flicker modulation
+            float flicker = (0.65f + 0.35f * sinf(t * 75.0f)) * s.lightning.intensity;
+            glUniform3f(mu.tint, 0.85f * flicker, 0.92f * flicker, 1.15f * flicker);
+            glUniform1f(mu.opacity, glm::clamp(flicker * 1.1f, 0.0f, 1.0f));
+            glBindVertexArray(s.boltVAO);
+            glDrawArrays(GL_TRIANGLES, 0, s.boltVertCount);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }
 
         glUniform1f(mu.enableSwirl, 0.0f);
@@ -4108,30 +4209,43 @@ int main() {
             idxCount = (GLsizei)idx.size();
         };
 
-        // 1. Outer condensation funnel: slender touching base -> graceful hyperbolic flare into cloud base
+        // 1. Outer condensation funnel: grounded narrow base -> dramatic hyperbolic trumpet into overhead wall cloud (14.5m!)
         buildFunnelLayer(app.tornadoVAO, app.tornadoVBO, app.tornadoEBO, app.tornadoIndexCount,
-            TORNADO_SEGMENTS, TORNADO_RINGS, 10.5f,
+            TORNADO_SEGMENTS, TORNADO_RINGS + 6, 14.5f,
             [](float rt) {
-                float base = 0.24f + 0.85f * powf(rt, 1.35f);
-                float collar = 2.9f * powf(glm::smoothstep(0.62f, 1.0f, rt), 2.2f);
+                float base = 0.26f + 0.92f * powf(rt, 1.25f);
+                float collar = 4.2f * powf(glm::smoothstep(0.58f, 1.0f, rt), 2.1f);
                 return base + collar;
             });
 
-        // 2. Inner dense core funnel (narrower, reaches up into wall cloud)
+        // 2. Inner dense core funnel (reaches 13.6m up into the mesocyclone)
         buildFunnelLayer(app.tornadoCoreVAO, app.tornadoCoreVBO, app.tornadoCoreEBO, app.tornadoCoreIndexCount,
-            36, 28, 9.8f,
+            36, 30, 13.6f,
             [](float rt) {
-                return 0.14f + 0.56f * powf(rt, 1.35f) + 1.45f * powf(glm::smoothstep(0.68f, 1.0f, rt), 2.0f);
+                return 0.18f + 0.64f * powf(rt, 1.28f) + 2.1f * powf(glm::smoothstep(0.64f, 1.0f, rt), 2.0f);
             });
 
-        // 3. Ground debris / dust collar hugging terrain (0..2.2m, wide swirling bell skirt)
+        // 3. Ground debris / dust collar hugging terrain (0..2.9m, wide billowing bell skirt)
         buildFunnelLayer(app.tornadoDustVAO, app.tornadoDustVBO, app.tornadoDustEBO, app.tornadoDustIndexCount,
-            40, 14, 2.3f,
+            40, 16, 2.9f,
             [](float rt) {
-                // Wide churning skirt near ground that narrows slightly as debris gets sucked inward
-                float bell = 1.65f * (1.0f - 0.52f * rt) + 0.35f * sinf(rt * (float)M_PI);
+                float bell = 1.85f * (1.0f - 0.56f * rt) + 0.42f * sinf(rt * (float)M_PI);
                 return bell;
             });
+
+        // 4. Dynamic VAO/VBO for 3D branching lightning bolts
+        glGenVertexArrays(1, &app.boltVAO);
+        glGenBuffers(1, &app.boltVBO);
+        glBindVertexArray(app.boltVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, app.boltVBO);
+        glBufferData(GL_ARRAY_BUFFER, 512 * sizeof(SceneVert), nullptr, GL_DYNAMIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, pos));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, normal));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(SceneVert), (void*)offsetof(SceneVert, col));
+        glBindVertexArray(0);
     }
 
     // ══════════════════════════════════════
@@ -4400,6 +4514,8 @@ int main() {
     glDeleteBuffers(1, &app.tornadoDustVBO);
     glDeleteBuffers(1, &app.tornadoDustEBO);
     glDeleteVertexArrays(1, &app.tornadoDustVAO);
+    if (app.boltVBO) glDeleteBuffers(1, &app.boltVBO);
+    if (app.boltVAO) glDeleteVertexArrays(1, &app.boltVAO);
     glDeleteBuffers(1, &app.groundVBO);
     glDeleteBuffers(1, &app.groundEBO);
     glDeleteVertexArrays(1, &app.groundVAO);

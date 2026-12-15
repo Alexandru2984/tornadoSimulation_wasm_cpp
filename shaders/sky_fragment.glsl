@@ -81,11 +81,11 @@ void main() {
     vec3 nightZenith  = vec3(0.012, 0.018, 0.036);
     vec3 nightHorizon = vec3(0.035, 0.048, 0.075);
 
-    // Storm supercell palette (brooding slate-indigo + dramatic severe-weather depth)
-    vec3 stormZenithDay  = mix(vec3(0.035, 0.048, 0.075), vec3(0.025, 0.048, 0.046), efNorm * 0.55);
-    vec3 stormHorizonDay = mix(vec3(0.18, 0.21, 0.25), vec3(0.16, 0.21, 0.19), efNorm * 0.45);
-    vec3 stormZenithNight = vec3(0.010, 0.014, 0.024);
-    vec3 stormHorizonNight = vec3(0.032, 0.042, 0.056);
+    // Storm supercell palette (rich dramatic slate-indigo + brooding severe-weather depth)
+    vec3 stormZenithDay  = mix(vec3(0.024, 0.036, 0.062), vec3(0.018, 0.042, 0.040), efNorm * 0.60);
+    vec3 stormHorizonDay = mix(vec3(0.15, 0.18, 0.22), vec3(0.13, 0.19, 0.17), efNorm * 0.50);
+    vec3 stormZenithNight = vec3(0.008, 0.012, 0.022);
+    vec3 stormHorizonNight = vec3(0.025, 0.034, 0.048);
 
     vec3 zenith  = mix(nightZenith,  clearZenith,  dayBright);
     vec3 horizon = mix(nightHorizon, clearHorizon, dayBright);
@@ -171,18 +171,18 @@ void main() {
             // Supercell wall cloud thickens dramatically directly over tornado
             cloudAlpha = clamp(cloudAlpha + mesoMask * (0.55 + 0.35 * storm), 0.0, 1.0) * distFadeLow;
 
-            // High-contrast cloud self-shading: silver/amber sunlit rims vs brooding thunderhead bases
+            // High-contrast cloud self-shading: crisp sunlit silver/amber rims vs dark brooding thunderhead bases
             float sunEdge = fbm(cloudSample * 0.026 + sunDir.xz * 0.55 + vec2(uTime * 0.045, -uTime * 0.025));
-            float edgeLight = clamp((density - sunEdge) * 3.2 + 0.38, 0.0, 1.0);
+            float edgeLight = clamp((density - sunEdge) * 3.8 + 0.34, 0.0, 1.0);
 
-            vec3 cloudBright = mix(vec3(0.08, 0.11, 0.16), vec3(0.86, 0.82, 0.78), dayBright);
-            cloudBright = mix(cloudBright, vec3(1.10, 0.56, 0.30), dusk * 0.75);
-            vec3 cloudDark = mix(vec3(0.012, 0.016, 0.025), vec3(0.055, 0.068, 0.092), dayBright);
-            cloudDark = mix(cloudDark, vec3(0.04, 0.075, 0.070), efNorm * storm * 0.55);
+            vec3 cloudBright = mix(vec3(0.07, 0.10, 0.15), vec3(0.92, 0.88, 0.82), dayBright);
+            cloudBright = mix(cloudBright, vec3(1.18, 0.56, 0.28), dusk * 0.80);
+            vec3 cloudDark = mix(vec3(0.009, 0.013, 0.022), vec3(0.036, 0.046, 0.066), dayBright);
+            cloudDark = mix(cloudDark, vec3(0.028, 0.062, 0.056), efNorm * storm * 0.60);
 
-            // Darkened wall cloud core right above the funnel
-            float wallDarken = smoothstep(mesoRadius * 1.15, mesoRadius * 0.10, torR);
-            vec3 cCol = mix(cloudDark, cloudBright, pow(edgeLight, 1.25) * (1.0 - storm * 0.32) * (1.0 - wallDarken * 0.72));
+            // Deepened wall cloud lowering directly above the tornado funnel
+            float wallDarken = smoothstep(mesoRadius * 1.25, mesoRadius * 0.08, torR);
+            vec3 cCol = mix(cloudDark, cloudBright, pow(edgeLight, 1.35) * (1.0 - storm * 0.38) * (1.0 - wallDarken * 0.78));
 
             // Forward scatter silver lining near sun
             cCol += sunCol * pow(sunDot, 9.0) * (1.0 - cloudAlpha * 0.50) * 0.65 * dayBright;

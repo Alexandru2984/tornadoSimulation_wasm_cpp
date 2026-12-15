@@ -88,8 +88,8 @@ void main() {
 
     vec3 clearHorizon = vec3(0.55, 0.68, 0.84);
     vec3 duskHorizon  = vec3(0.95, 0.40, 0.16);
-    vec3 nightHorizon = vec3(0.032, 0.042, 0.056);
-    vec3 stormHorizonDay = mix(vec3(0.18, 0.21, 0.25), vec3(0.16, 0.21, 0.19), efNorm * 0.45);
+    vec3 nightHorizon = vec3(0.025, 0.034, 0.048);
+    vec3 stormHorizonDay = mix(vec3(0.15, 0.18, 0.22), vec3(0.13, 0.19, 0.17), efNorm * 0.50);
     vec3 fogColor = mix(nightHorizon, clearHorizon, dayBright);
     fogColor = mix(fogColor, duskHorizon, dusk * 0.85);
     vec3 sFog = mix(nightHorizon, stormHorizonDay, dayBright);
@@ -99,7 +99,7 @@ void main() {
     float shadow = calcShadowFast(vLightSpacePos, N, L);
     float NdotL = max(dot(N, L), 0.0);
     vec3 hemiLight = mix(groundAmb, skyAmb, N.y * 0.5 + 0.5);
-    vec3 lightningCol = vec3(0.68, 0.78, 0.98) * uLightningFlash;
+    vec3 lightningCol = vec3(0.72, 0.82, 1.0) * uLightningFlash;
 
     // Grounded AO at base of tufts/rocks + backlit grass translucency
     float rootAO = (uUseCutout == 1) ? mix(0.48, 1.05, clamp(vHeight * 1.4, 0.0, 1.0)) : 1.0;
@@ -112,19 +112,19 @@ void main() {
     }
 
     float torDist = length(vWorldPos.xz - uTornadoPos);
-    float torAO = mix(0.48, 1.0, smoothstep(0.6 * uTornadoScale, 3.6 * uTornadoScale, torDist));
+    float torAO = mix(0.45, 1.0, smoothstep(0.6 * uTornadoScale, 3.8 * uTornadoScale, torDist));
 
     vec3 col = base * rootAO * (hemiLight + directCol * NdotL * shadow + lightningCol * (0.4 + 0.6 * NdotL))
              + base * directCol * sss;
     col *= torAO;
 
-    // Aerial perspective matching fragment.glsl
-    float dist = length(uCamPos - vWorldPos);
-    float fogDensity = mix(0.0046, 0.0112, storm) * (1.0 + efNorm * 0.35);
-    float fogFactor = clamp(1.0 - exp(-dist * fogDensity), 0.0, 0.94);
+    // Aerial perspective synced with fragment.glsl
+    float dist = max(length(uCamPos - vWorldPos) - 10.0, 0.0);
+    float fogDensity = mix(0.0028, 0.0074, storm) * (1.0 + efNorm * 0.35);
+    float fogFactor = clamp(1.0 - exp(-dist * fogDensity), 0.0, 0.92);
     col = mix(col, fogColor, fogFactor);
 
-    col = acesToneMap(col * 1.06);
+    col = acesToneMap(col * 1.08);
     col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     FragColor = vec4(col, 1.0);
 }

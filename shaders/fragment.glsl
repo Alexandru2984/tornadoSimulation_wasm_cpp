@@ -206,9 +206,9 @@ void main() {
     // Horizon fog synced with sky_fragment.glsl
     vec3 clearHorizon = vec3(0.55, 0.68, 0.84);
     vec3 duskHorizon  = vec3(0.95, 0.40, 0.16);
-    vec3 nightHorizon = vec3(0.032, 0.042, 0.056);
-    vec3 stormHorizonDay   = mix(vec3(0.18, 0.21, 0.25), vec3(0.16, 0.21, 0.19), efNorm * 0.45);
-    vec3 stormHorizonNight = vec3(0.032, 0.042, 0.056);
+    vec3 nightHorizon = vec3(0.025, 0.034, 0.048);
+    vec3 stormHorizonDay   = mix(vec3(0.15, 0.18, 0.22), vec3(0.13, 0.19, 0.17), efNorm * 0.50);
+    vec3 stormHorizonNight = vec3(0.025, 0.034, 0.048);
     vec3 fogColor = mix(nightHorizon, clearHorizon, dayBright);
     fogColor = mix(fogColor, duskHorizon, dusk * 0.85);
     vec3 sFog = mix(stormHorizonNight, stormHorizonDay, dayBright);
@@ -651,68 +651,82 @@ void main() {
         outAlpha = uOpacity;
 
     } else {
-        // ── Volumetric-Style Multi-Layer Tornado (uObjType == 0 or 4) ──
+        // ── Photorealistic Multi-Layer Volumetric Tornado (uObjType == 0 funnel/core, 4 = dust skirt) ──
         float ang = atan(vLocalPos.z, vLocalPos.x);
         float h = max(vHeight, 0.0);
-        float hNorm = clamp(h / 9.5, 0.0, 1.0);
+        bool isSkirt = (uObjType == 4);
+        float hNorm = isSkirt ? clamp(h / 2.9, 0.0, 1.0) : clamp(h / 14.5, 0.0, 1.0);
 
-        vec2 uv1 = vec2(ang * 1.85 + h * 0.95 - uTime * 2.2, h * 0.58 - uTime * 1.15);
-        vec2 uv2 = vec2(ang * 3.5 - h * 1.35 - uTime * 3.6, h * 1.15 - uTime * 2.1);
+        // Two counter-drifting helical cloud turbulence layers with fine billowing folds
+        vec2 uv1 = vec2(ang * 2.15 + h * 0.88 - uTime * 2.5, h * 0.52 - uTime * 1.25);
+        vec2 uv2 = vec2(ang * 4.20 - h * 1.30 - uTime * 4.1, h * 1.05 - uTime * 2.45);
         float n1 = fbm4(uv1);
         float n2 = fbm3(uv2);
-        float cloud = clamp(n1 * 0.65 + n2 * 0.35, 0.0, 1.0);
+        float cloud = clamp(n1 * 0.62 + n2 * 0.38, 0.0, 1.0);
+        // Sculpted volumetric cloud folds (high-contrast crests & dark crevices)
+        float fold = smoothstep(0.18, 0.86, cloud);
 
         vec3 T = normalize(vec3(-N.z, 0.0, N.x) + vec3(0.0001));
         vec3 B = normalize(cross(N, T));
-        float bumpX = (fbm3(uv1 + vec2(0.18, 0.0)) - n1) * 2.4;
-        float bumpY = (fbm3(uv1 + vec2(0.0, 0.18)) - n1) * 1.8;
+        float bumpX = (fbm3(uv1 + vec2(0.16, 0.0)) - n1) * 3.1;
+        float bumpY = (fbm3(uv1 + vec2(0.0, 0.16)) - n1) * 2.3;
         vec3 cN = normalize(N + T * bumpX + B * bumpY);
 
         float ndv = abs(dot(N, V));
-        float softEdge = smoothstep(0.05, 0.55, ndv);
-        float rimGlow = pow(1.0 - ndv, 2.5);
+        float softEdge = smoothstep(0.04, 0.52, ndv);
+        float rimGlow = pow(1.0 - ndv, 2.4);
 
-        vec3 vaporDark  = mix(vec3(0.04, 0.05, 0.065), vec3(0.15, 0.17, 0.20), dayBright);
-        vec3 vaporLight = mix(vec3(0.14, 0.17, 0.22),  vec3(0.68, 0.70, 0.73), dayBright);
-        vaporLight = mix(vaporLight, vec3(0.82, 0.52, 0.34), dusk * 0.45);
-        vec3 dirtCol = mix(vec3(0.14, 0.11, 0.08), vec3(0.36, 0.28, 0.19), dayBright);
+        // Dramatic severe-weather funnel colors: brooding dark slate-charcoal core -> sunlit silver cloud folds -> earthy soil base
+        vec3 vaporDark  = mix(vec3(0.022, 0.028, 0.038), vec3(0.075, 0.088, 0.108), dayBright);
+        vec3 vaporLight = mix(vec3(0.10, 0.125, 0.165),  vec3(0.56, 0.59, 0.62), dayBright);
+        vaporLight = mix(vaporLight, vec3(0.76, 0.44, 0.26), dusk * 0.50);
+        // Wall-cloud darkening near the upper collar where funnel merges into overhead mesocyclone
+        float wallDark = smoothstep(0.60, 0.98, hNorm);
+        vaporLight = mix(vaporLight, vaporDark * 1.55, wallDark * 0.68);
+        vec3 dirtCol = mix(vec3(0.11, 0.085, 0.058), vec3(0.29, 0.22, 0.145), dayBright);
 
-        float dustMix = (1.0 - smoothstep(0.0, 0.34, hNorm)) * (0.52 + 0.48 * n2);
-        vec3 baseCloud = mix(vaporDark, vaporLight, smoothstep(0.22, 0.82, cloud));
+        float dustMix = isSkirt
+            ? clamp(0.65 + 0.35 * n2 - hNorm * 0.30, 0.0, 1.0)
+            : (1.0 - smoothstep(0.0, 0.28, hNorm)) * (0.58 + 0.42 * n2);
+        vec3 baseCloud = mix(vaporDark, vaporLight, fold);
         baseCloud = mix(baseCloud, dirtCol, dustMix);
 
         float skinLum = max(vTint.r, max(vTint.g, vTint.b));
         float skinSat = skinLum - min(vTint.r, min(vTint.g, vTint.b));
-        vec3 tinted = mix(baseCloud * vTint, baseCloud * mix(vec3(1.0), vTint * 1.35, 0.85), clamp(skinSat * 1.4, 0.0, 1.0));
+        vec3 tinted = mix(baseCloud * vTint, baseCloud * mix(vec3(1.0), vTint * 1.4, 0.85), clamp(skinSat * 1.4, 0.0, 1.0));
 
-        float cNdotL = dot(cN, L) * 0.5 + 0.5;
-        float forwardScatter = pow(clamp(dot(-V, L), 0.0, 1.0), 3.0) * (1.0 - cloud * 0.55) * dayBright;
+        // Strong directional self-shadowing across the turbulent funnel column!
+        float cNdotL = clamp(dot(cN, L) * 0.58 + 0.42, 0.0, 1.0);
+        float selfShadow = mix(0.32, 1.08, cNdotL * cNdotL);
+        float forwardScatter = pow(clamp(dot(-V, L), 0.0, 1.0), 3.0) * (1.0 - fold * 0.60) * dayBright;
         vec3 hemiLight = mix(groundAmb, skyAmb, cN.y * 0.5 + 0.5);
-        vec3 lit = tinted * (hemiLight * 1.15 + directCol * (0.28 + 0.78 * cNdotL) + lightningCol * (0.75 + 1.1 * n2));
-        lit += directCol * forwardScatter * 0.32 + skyAmb * rimGlow * 0.38;
+        vec3 lit = tinted * (hemiLight * 1.05 + directCol * selfShadow + lightningCol * (0.95 + 1.4 * n2));
+        lit += directCol * forwardScatter * 0.30 + skyAmb * rimGlow * 0.34;
 
         if (skinSat > 0.30) {
-            lit += vTint * (0.14 + 0.22 * smoothstep(0.45, 0.85, n2));
+            lit += vTint * (0.16 + 0.24 * smoothstep(0.42, 0.85, n2));
         }
 
         outCol = lit;
-        if (uObjType == 4) {
-            float skirtFade = smoothstep(0.0, 0.18, hNorm) * (1.0 - smoothstep(0.50, 0.96, hNorm));
-            outAlpha = clamp(uOpacity * softEdge * skirtFade * (0.45 + 0.65 * cloud), 0.0, 0.82);
+        if (isSkirt) {
+            // Smooth bell-curve vertical feathering from ground up to 2.9m — ZERO hard top seam!
+            float skirtFade = smoothstep(0.0, 0.22, hNorm) * (1.0 - smoothstep(0.36, 0.96, hNorm));
+            outAlpha = clamp(uOpacity * softEdge * skirtFade * (0.48 + 0.62 * cloud), 0.0, 0.84);
         } else {
-            float topFade = 1.0 - smoothstep(0.92, 1.05, hNorm);
-            outAlpha = clamp(uOpacity * mix(0.28, 1.0, softEdge) * (0.58 + 0.45 * cloud) * topFade, 0.0, 0.96);
+            // Dense solid-looking condensation column fading smoothly only where it enters the cloud deck
+            float topFade = 1.0 - smoothstep(0.86, 1.00, hNorm);
+            outAlpha = clamp(uOpacity * mix(0.42, 1.0, softEdge) * (0.68 + 0.40 * cloud) * topFade, 0.0, 0.97);
         }
     }
 
-    // Aerial perspective / height-aware atmospheric fog
-    float dist = length(uCamPos - vWorldPos);
-    float fogDensity = mix(0.0046, 0.0112, storm) * (1.0 + efNorm * 0.35);
-    float heightFactor = exp(-max(vWorldPos.y - uWaterLevel, 0.0) * 0.08);
-    float fogFactor = clamp(1.0 - exp(-dist * fogDensity * mix(0.85, 1.15, heightFactor)), 0.0, 0.94);
+    // Crisp aerial perspective (starts past 10m so foreground villages stay sharp & high-contrast!)
+    float dist = max(length(uCamPos - vWorldPos) - 10.0, 0.0);
+    float fogDensity = mix(0.0028, 0.0074, storm) * (1.0 + efNorm * 0.35);
+    float heightFactor = exp(-max(vWorldPos.y - uWaterLevel, 0.0) * 0.075);
+    float fogFactor = clamp(1.0 - exp(-dist * fogDensity * mix(0.85, 1.15, heightFactor)), 0.0, 0.92);
     outCol = mix(outCol, fogColor, fogFactor);
 
-    outCol = acesToneMap(outCol * 1.06);
+    outCol = acesToneMap(outCol * 1.08);
     outCol = pow(max(outCol, vec3(0.0)), vec3(1.0 / 2.2));
     FragColor = vec4(outCol, outAlpha);
 }
