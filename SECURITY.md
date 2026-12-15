@@ -25,13 +25,14 @@ needed to demonstrate a problem.
 
 **Leaderboard API** (`server/leaderboard.py`)
 - Scores need a one-time run token issued by the server at run start, are checked against
-  the elapsed server time and the game's scoring rules, and burn the token when rejected
+  the active run duration (bounded by both wall-clock elapsed time and the mode's duration
+  or reported play time) and the game's scoring rules, and burn the token when rejected
 - Names are bound to a per-device secret (only its SHA-256 is stored) and filtered
 - Per-client token-bucket limits (IPv6 grouped by /64) in the service plus an nginx flood
   guard; the client address is taken only from the local proxy
-- Strict input validation, 2 KiB request bodies (4 KiB cap at nginx), parameterised SQL,
-  JSON-only responses
-- Cross-origin browser POSTs are refused (Origin / Sec-Fetch-Site)
+- Strict input validation (including boolean type-confusion rejection), 2 KiB request bodies
+  (4 KiB cap at nginx), parameterised SQL, JSON-only responses with `nosniff` and `X-Frame-Options`
+- Cross-origin browser POSTs are refused (`Origin`, `Referer`, `Sec-Fetch-Site`)
 
 Anything computed on the player's machine can be faked by a determined player. The checks
 above make forging scores expensive and visible, not impossible.

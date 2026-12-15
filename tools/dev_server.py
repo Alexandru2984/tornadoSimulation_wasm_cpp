@@ -68,10 +68,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _proxy(self):
         target = urlsplit(self.api)
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is not None and not raw_len.isdigit():
+            self.send_error(400, "Bad Content-Length")
+            return
+        length = int(raw_len or 0)
+        if length > 4096:
+            self.send_error(413, "Payload Too Large")
+            return
         body = self.rfile.read(length) if length else None
         headers = {k: v for k, v in self.headers.items()
-                   if k.lower() in ("content-type", "content-length", "origin", "sec-fetch-site")}
+                   if k.lower() in ("content-type", "content-length", "origin", "referer", "sec-fetch-site")}
         headers["X-Real-IP"] = self.client_address[0]
         try:
             conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=10)
@@ -89,6 +96,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def list_directory(self, path):
+        # Like nginx try_files $uri =404: never expose directory listings.
+        self.send_error(404, "Not Found")
+        return None
+
+    def _is_dotfile(self):
+        clean = urlsplit(self.path).path
+        return any(part.startswith(".") for part in clean.split("/") if part)
+
     def send_error(self, code, message=None, explain=None):
         # Like nginx's error_page 404 /404.html: real 404 status, friendly page.
         page = os.path.join(self.directory, "404.html")
@@ -105,9 +121,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().send_error(code, message, explain)
 
     def do_GET(self):
+        if self._is_dotfile():
+            self.send_error(403, "Forbidden")
+            return
         if self.path.startswith("/api/"):
             return self._proxy()
         return super().do_GET()
+
+    def do_HEAD(self):
+        if self._is_dotfile():
+            self.send_error(403, "Forbidden")
+            return
+        if self.path.startswith("/api/"):
+            return self._proxy()
+        return super().do_HEAD()
 
     def do_POST(self):
         if self.path.startswith("/api/"):

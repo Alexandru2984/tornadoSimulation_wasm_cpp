@@ -113,6 +113,24 @@ class Rules(unittest.TestCase):
         _, err = self._check(self._run(), 1002.0, stats=st, score=10_000_000)
         self.assertEqual(err, "implausible rate")
 
+    def test_idle_wall_clock_cannot_inflate_kill_rate_budget(self):
+        # Waiting 5 hours after starting a run must not allow 5 hours' worth of
+        # kills in a 10-second classic claim or a 3-minute Time Attack run.
+        st_short = plausible_stats(kills_houses=50_000, time=10)
+        _, err = self._check(self._run("classic", started=1000.0), 19_000.0,
+                             stats=st_short, score=5_000_000)
+        self.assertEqual(err, "implausible rate")
+
+        st_ta = plausible_stats(kills_houses=50_000, time=180)
+        _, err = self._check(self._run("timeattack", started=1000.0), 19_000.0,
+                             wave=1, stats=st_ta, score=5_000_000)
+        self.assertEqual(err, "implausible rate")
+
+        st_ta_long = plausible_stats(kills_houses=20, time=600)
+        _, err = self._check(self._run("timeattack", started=1000.0), 19_000.0,
+                             wave=1, stats=st_ta_long)
+        self.assertEqual(err, "inconsistent time")
+
     def test_time_attack_needs_full_duration(self):
         _, err = self._check(self._run("timeattack"), 1060.0, wave=1,
                              stats=plausible_stats(time=55))
@@ -128,7 +146,10 @@ class Rules(unittest.TestCase):
         run = self._run()
         for bad in ({"score": "x", "wave": 1}, {"wave": 1}, {"score": 1e400, "wave": 1},
                     {"score": 10, "wave": 1, "stats": []},
-                    {"score": 10, "wave": 1, "stats": {"time": float("nan")}}):
+                    {"score": 10, "wave": 1, "stats": {"time": float("nan")}},
+                    {"score": True, "wave": 1, "stats": plausible_stats()},
+                    {"score": 5000, "wave": True, "stats": plausible_stats()},
+                    {"score": 5000, "wave": 3, "stats": {**plausible_stats(), "houses": True}}):
             _, err = lb.check_submission(run, bad, 1200.0)
             self.assertIsNotNone(err, bad)
 
@@ -212,8 +233,9 @@ class Api(unittest.TestCase):
                 payload = resp.read()
                 return resp.status, (json.loads(payload) if payload else None), resp.headers
         except urllib.error.HTTPError as e:
-            payload = e.read()
-            return e.code, (json.loads(payload) if payload else None), e.headers
+            with e:
+                payload = e.read()
+                return e.code, (json.loads(payload) if payload else None), e.headers
 
     def start_run(self, mode="classic", difficulty=1):
         code, body, _ = self.req("POST", "/api/v2/runs", {"mode": mode, "difficulty": difficulty})
@@ -335,6 +357,19 @@ class Api(unittest.TestCase):
                               headers={"Origin": "https://evil.example"})
         self.assertEqual(code, 403)
         code, _, _ = self.req("POST", "/api/v2/runs", {"mode": "classic", "difficulty": 1},
+                              headers={"Origin": "null"})
+        self.assertEqual(code, 403)
+        r = urllib.request.Request(
+            self.base + "/api/v2/runs",
+            data=json.dumps({"mode": "classic", "difficulty": 1}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json", "Referer": "https://evil.example/page"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(r, timeout=5)
+        with cm.exception as exc:
+            self.assertEqual(exc.code, 403)
+        code, _, _ = self.req("POST", "/api/v2/runs", {"mode": "classic", "difficulty": 1},
                               headers={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(code, 403)
 
@@ -379,6 +414,14 @@ class Api(unittest.TestCase):
         dups = [s for s in body["scores"] if s["name"] == "Dup"]
         self.assertEqual(len(dups), 1)
         self.assertEqual(dups[0]["score"], 6000)
+        # Another player scoring below Dup's two entries is rank #2 (after Dup), not #3.
+        run = self.start_run(difficulty=0)
+        self.now += 150
+        code, sub_body, _ = self.submit(run, name="RunnerUp", player="u" * 32, score=4500)
+        self.assertEqual(code, 200)
+        _, board, _ = self.req("GET", "/api/v2/scores?difficulty=0")
+        board_rank = next(s["rank"] for s in board["scores"] if s["name"] == "RunnerUp")
+        self.assertEqual(sub_body["rank"], board_rank)
 
     def test_time_attack_flow(self):
         run = self.start_run(mode="timeattack")

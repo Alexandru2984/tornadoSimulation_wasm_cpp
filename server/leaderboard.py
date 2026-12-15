@@ -143,17 +143,29 @@ def kills_to_reach_wave(wave):
     return WAVE_BASE_TARGET * n + WAVE_TARGET_STEP * n * (n - 1) // 2
 
 
+def _int_no_bool(v):
+    if isinstance(v, bool):
+        raise TypeError("bool is not an int")
+    return int(v)
+
+
+def _float_no_bool(v):
+    if isinstance(v, bool):
+        raise TypeError("bool is not a float")
+    return float(v)
+
+
 def check_submission(run, data, now):
     """Validate a submission against its run. Returns (row, None) or (None, error)."""
     try:
-        score = int(data["score"])
-        wave = int(data["wave"])
+        score = _int_no_bool(data["score"])
+        wave = _int_no_bool(data["wave"])
         stats = data.get("stats") or {}
         if not isinstance(stats, dict):
             return None, "bad stats"
-        counts = {k: int(stats.get(k, 0)) for k in STAT_KEYS}
-        max_combo = int(stats.get("maxCombo", 0))
-        run_time = float(stats.get("time", 0))
+        counts = {k: _int_no_bool(stats.get(k, 0)) for k in STAT_KEYS}
+        max_combo = _int_no_bool(stats.get("maxCombo", 0))
+        run_time = _float_no_bool(stats.get("time", 0))
     except (KeyError, TypeError, ValueError, OverflowError):
         return None, "bad request"
 
@@ -170,7 +182,12 @@ def check_submission(run, data, now):
         return None, "inconsistent combo"
     if run_time > elapsed + TIME_SLACK:
         return None, "inconsistent time"
-    if kills > MAX_KILLS_PER_SEC * elapsed + KILL_SLACK:
+    if run["mode"] in TIMED_MODES and run_time > TIME_ATTACK_SECONDS + TIME_SLACK:
+        return None, "inconsistent time"
+    active_window = (min(elapsed, TIME_ATTACK_SECONDS + TIME_SLACK)
+                     if run["mode"] in TIMED_MODES
+                     else min(elapsed, max(0.0, run_time) + TIME_SLACK))
+    if kills > MAX_KILLS_PER_SEC * active_window + KILL_SLACK:
         return None, "implausible rate"
 
     base_max = (PTS_HOUSE * counts["houses"] + PTS_TREE * counts["trees"]
@@ -445,6 +462,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -472,6 +491,12 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin is not None and origin not in ALLOWED_ORIGINS:
             raise ApiError(403, "forbidden origin")
+        referer = self.headers.get("Referer")
+        if origin is None and referer is not None:
+            parts = urlsplit(referer)
+            ref_origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+            if ref_origin not in ALLOWED_ORIGINS:
+                raise ApiError(403, "forbidden origin")
         if self.headers.get("Sec-Fetch-Site", "same-origin") not in (
                 "same-origin", "none"):
             raise ApiError(403, "cross-site request")
@@ -670,9 +695,13 @@ class Handler(BaseHTTPRequestHandler):
                      row["vehicles"], row["birds"], row["max_combo"], row["run_time"],
                      int(now), key_hash, run["day"]))
                 rank = conn.execute(
-                    "SELECT COUNT(*) + 1 FROM scores WHERE mode = ? AND difficulty = ?"
-                    " AND day = ? AND score > ?",
-                    (run["mode"], run["difficulty"], run["day"], row["score"])).fetchone()[0]
+                    """SELECT COUNT(DISTINCT CASE WHEN name = ? THEN 'anon:' || id
+                                                  ELSE lower(name) END) + 1
+                       FROM scores
+                       WHERE mode = ? AND difficulty = ? AND day = ? AND score > ?
+                         AND (? = ? OR lower(name) != lower(?))""",
+                    (ANON, run["mode"], run["difficulty"], run["day"], row["score"],
+                     name, ANON, name)).fetchone()[0]
                 conn.execute("COMMIT")
             except BaseException:
                 if conn.in_transaction:
