@@ -19,7 +19,12 @@ static bool g_userInteracted = false;
 
 EM_JS(void, js_initSound, (), {
     if (window._tornadoAudio) return;
-    var ctx = new (window.AudioContext || window.webkitAudioContext)();
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (navigator.audioSession) {
+        try { navigator.audioSession.type = "playback"; } catch (e) {}
+    }
+    var ctx = new AC();
     // One master bus for volume + mute; the page adjusts master.gain.
     var master = ctx.createGain();
     master.gain.value = (typeof window._tornadoVolume === "number") ? window._tornadoVolume : 0.8;
@@ -35,7 +40,7 @@ EM_JS(void, js_initSound, (), {
     bp.type = "bandpass"; bp.frequency.value = 300; bp.Q.value = 0.5;
     var gain = ctx.createGain(); gain.gain.value = 0.15;
     src.connect(bp); bp.connect(gain); gain.connect(master);
-    src.start();
+    src.start(0);
     window._tornadoAudio.windGain = gain;
     window._tornadoAudio.windFilter = bp;
 
@@ -48,8 +53,11 @@ EM_JS(void, js_initSound, (), {
     var lfoG = ctx.createGain(); lfoG.gain.value = 0.02;
     lfo.connect(lfoG); lfoG.connect(dg.gain);
     d1.connect(dlp); d2.connect(dlp); dlp.connect(dg); dg.connect(master);
-    d1.start(); d2.start(); lfo.start();
+    d1.start(0); d2.start(0); lfo.start(0);
     window._tornadoAudio.musicGain = dg;
+    if (ctx.state !== "running" && ctx.resume) {
+        try { ctx.resume().catch(function () {}); } catch (e) {}
+    }
 });
 
 EM_JS(void, js_playDestroySound, (int combo), {
@@ -104,6 +112,9 @@ EM_JS(void, js_setAudioPaused, (int paused), {
     var a = window._tornadoAudio; if (!a || !a.ctx) return;
     if (a.windGain) a.windGain.gain.value = paused ? 0.0 : 0.15;
     if (a.musicGain) a.musicGain.gain.value = paused ? 0.0 : 0.045;
+    if (!paused && a.ctx.state !== "running" && a.ctx.resume) {
+        try { a.ctx.resume().catch(function () {}); } catch (e) {}
+    }
 });
 
 EM_JS(void, js_playPowerUpSound, (), {

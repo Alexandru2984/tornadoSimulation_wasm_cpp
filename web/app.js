@@ -45,6 +45,8 @@
 
     var IS_TOUCH = (window.matchMedia && matchMedia('(pointer: coarse)').matches) ||
                    navigator.maxTouchPoints > 0;
+    var IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+                 (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     var PREFERS_REDUCED = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
     // ── Tiny helpers ──────────────────────────────────────────────────
@@ -316,10 +318,15 @@
         resizeCanvas();
     }
     function effectiveVolume() { return settings.muted ? 0 : settings.volume; }
-    function applyAudio() {
+    function applyAudio(fromGesture) {
         window._tornadoVolume = effectiveVolume();
         var a = window._tornadoAudio;
         if (a && a.master) a.master.gain.value = window._tornadoVolume;
+        if (fromGesture && window._tornadoVolume > 0) {
+            setPlaybackSession();
+            if (a && a.ctx && a.ctx.state !== 'running') a.ctx.resume().catch(function () {});
+        }
+        syncIosAudio(!!fromGesture);
         call('toggle_sound', settings.muted || settings.volume === 0 ? 1 : 0);
         var btn = $('#btn-sound');
         var on = !settings.muted;
@@ -395,27 +402,69 @@
     }
 
     // ── Audio unlock (must happen inside a user gesture) ──────────────
-    // iOS Safari / WKWebView only accept "up" events as gestures and may
-    // need several attempts, so keep trying until the context runs.
+    // iOS Safari & WKWebView (Chrome/Brave on iOS) keep Web Audio in the
+    // Ambient category (muted whenever the hardware silent switch is on) and
+    // can put AudioContext into a non-standard "interrupted" state. Setting
+    // navigator.audioSession.type = 'playback' plus a same-origin silent MP3
+    // keeps the Playback audio session active while unmuted and visible.
+    var iosAudio = null;
+    function setPlaybackSession() {
+        if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+            try { navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
+        }
+    }
+    function syncIosAudio(fromGesture) {
+        if (!IS_IOS) return;
+        var wantPlay = !document.hidden && !state.paused && effectiveVolume() > 0;
+        if (!wantPlay) {
+            if (iosAudio && !iosAudio.paused) iosAudio.pause();
+            return;
+        }
+        if (!fromGesture && !iosAudio) return;
+        if (!iosAudio) {
+            iosAudio = document.createElement('audio');
+            iosAudio.src = 'silence.mp3';
+            iosAudio.loop = true;
+            iosAudio.playsInline = true;
+            iosAudio.setAttribute('playsinline', '');
+            iosAudio.setAttribute('webkit-playsinline', '');
+            iosAudio.setAttribute('x-webkit-airplay', 'deny');
+            iosAudio.preload = 'auto';
+        }
+        if (iosAudio.paused) {
+            var p = iosAudio.play();
+            if (p && p.catch) p.catch(function () {});
+        }
+    }
     function unlockAudio() {
+        var a = window._tornadoAudio;
+        var iosOk = !IS_IOS || effectiveVolume() === 0 || state.paused || (iosAudio && !iosAudio.paused);
+        if (state.ready && a && a.ctx && a.ctx.state === 'running' && iosOk) return;
+        setPlaybackSession();
+        syncIosAudio(true);
         if (!state.ready) return;
         call('notify_user_gesture');
-        var a = window._tornadoAudio;
+        a = window._tornadoAudio;
         if (!a || !a.ctx) return;
         if (a.master) a.master.gain.value = effectiveVolume();
-        if (a.ctx.state === 'suspended') a.ctx.resume();
-        try {
-            var src = a.ctx.createBufferSource();
-            src.buffer = a.ctx.createBuffer(1, 1, 22050);
-            src.connect(a.ctx.destination);
-            src.start(0);
-        } catch (e) { /* ignore */ }
-        if (a.ctx.state === 'running') {
-            ['touchend', 'click', 'keydown'].forEach(function (t) { window.removeEventListener(t, unlockAudio, true); });
+        if (a.ctx.state !== 'running') {
+            var r = a.ctx.resume();
+            if (r && r.catch) r.catch(function () {});
+            try {
+                var src = a.ctx.createBufferSource();
+                src.buffer = a.ctx.createBuffer(1, 1, a.ctx.sampleRate || 44100);
+                src.connect(a.ctx.destination);
+                src.start(0);
+            } catch (e) { /* ignore */ }
         }
     }
     // Registered first (capture) so the key guard below cannot swallow it.
-    ['touchend', 'click', 'keydown'].forEach(function (t) { window.addEventListener(t, unlockAudio, true); });
+    // Kept attached with a fast-path check so iOS "interrupted" contexts recover on the next tap.
+    window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('pointerup', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('click', unlockAudio, true);
+    window.addEventListener('keydown', unlockAudio, true);
     window.addEventListener('keydown', onKeyCapture, true);
     window.addEventListener('keypress', onKeyCapture, true);
 
@@ -462,6 +511,7 @@
         var btn = $('#btn-pause');
         btn.querySelector('use').setAttribute('href', p ? '#i-play' : '#i-pause');
         syncHudLabels();
+        syncIosAudio(false);
         if (p) releaseWakeLock(); else if (state.inRun) requestWakeLock();
     }
     // Pause/fullscreen buttons change label with their state (and language).
@@ -490,9 +540,11 @@
         var a = window._tornadoAudio;
         if (document.hidden) {
             pause();
+            syncIosAudio(false);
             if (a && a.ctx && a.ctx.state === 'running') a.ctx.suspend().catch(function () {});
         } else {
-            if (a && a.ctx && a.ctx.state === 'suspended' && g_audioUnlocked()) a.ctx.resume().catch(function () {});
+            if (a && a.ctx && a.ctx.state !== 'running' && g_audioUnlocked()) a.ctx.resume().catch(function () {});
+            syncIosAudio(false);
             if (state.inRun && !state.paused) requestWakeLock();
         }
     });
@@ -1407,9 +1459,9 @@
     $('#set-volume').addEventListener('input', function () {
         settings.volume = clamp(this.value / 100, 0, 1);
         if (settings.volume > 0) settings.muted = false;
-        applyAudio(); syncSettingsUi(); saveSettings();
+        applyAudio(true); syncSettingsUi(); saveSettings();
     });
-    $('#set-sound').addEventListener('change', function () { settings.muted = !this.checked; applyAudio(); saveSettings(); });
+    $('#set-sound').addEventListener('change', function () { settings.muted = !this.checked; applyAudio(true); saveSettings(); });
     $('#set-haptics').addEventListener('change', function () { settings.haptics = this.checked; saveSettings(); });
     $('#set-camera-follow').addEventListener('change', function () {
         settings.cameraFollow = this.checked;
@@ -1467,7 +1519,7 @@
         applyLanguage();
         syncSettingsUi();
     });
-    function toggleMute() { settings.muted = !settings.muted; applyAudio(); saveSettings(); syncSettingsUi(); }
+    function toggleMute() { settings.muted = !settings.muted; applyAudio(true); saveSettings(); syncSettingsUi(); }
 
     // ── Buttons ───────────────────────────────────────────────────────
     $('#btn-play').addEventListener('click', function () { startRun(0); });
