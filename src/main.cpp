@@ -56,6 +56,7 @@
 // Uniform location caches
 struct MainUniforms {
     GLint proj=-1, view=-1, model=-1, normalMat=-1, lightSpace=-1, time=-1, camPos=-1;
+    GLint instanced=-1;
     GLint enableSwirl=-1, tint=-1, opacity=-1, objType=-1, hasAlbedo=-1, albedo=-1;
     GLint texSiding=-1, texRoof=-1, texMetal=-1;
     GLint shadowMap=-1, shadowsEnabled=-1;
@@ -71,7 +72,12 @@ struct CoverUniforms {
     GLint timeOfDay=-1, lightningFlash=-1;
 };
 struct ShadowUniforms {
-    GLint lightSpace=-1, model=-1, time=-1, windBend=-1, windSource=-1;
+    GLint lightSpace=-1, model=-1, instanced=-1, time=-1, windBend=-1, windSource=-1;
+    GLint useCutout=-1, cutoutTex=-1;
+};
+struct ObjInstance {
+    glm::mat4 model;
+    glm::vec4 tint;
 };
 struct ParticleUniforms {
     GLint proj=-1, view=-1, model=-1, color=-1, pointScale=-1;
@@ -329,13 +335,18 @@ struct AppState {
     // Biome color multiplier (blended smoothly by level in Stage 3)
     glm::vec3 biomeTint{1.0f, 1.0f, 1.0f};
 
-    // Scene models (architectural buildings, botanical trees, vehicles, livestock, debris)
-    SimpleModel houseModels[5];   // 0=farmhouse, 1=barn, 2=townhouse, 3=silo, 4=water tower
-    SimpleModel treeModels[2];    // 0=pine, 1=oak
-    SimpleModel vehicleModels[2]; // 0=sedan, 1=pickup
+    // Scene models (8 architectural buildings, 5 leaf-card tree species, 4 vehicles, livestock, debris)
+    SimpleModel houseModels[8];   // 0=farmhouse, 1=barn, 2=townhouse, 3=silo, 4=water tower, 5=brick cottage, 6=church, 7=gas station
+    SimpleModel treeTrunks[5];    // 0=spruce, 1=oak, 2=birch, 3=poplar, 4=autumn maple
+    SimpleModel treeCanopies[5];  // alpha-cutout needle/leaf cluster canopies
+    SimpleModel vehicleModels[4]; // 0=sedan, 1=pickup, 2=tractor, 3=box truck
     SimpleModel sheep;
     SimpleModel debrisModels[3];  // 0=plank, 1=roof sheet, 2=brick
     SimpleModel groundRing;       // ground target / landmark beacon ring
+
+    // Shared hardware-instancing buffer (cuts ~500 draw calls down to ~25 batched calls)
+    GLuint instVBO = 0;
+    size_t instCapacity = 0;
 
     // Textures (PBR architectural + alpha-cutout foliage/grass)
     GLuint brickTex = 0, sidingTex = 0, roofTex = 0, metalTex = 0;
@@ -1137,15 +1148,19 @@ static glm::vec3 pickCarPaint(std::mt19937& rng) {
 }
 
 static glm::vec3 pickFacadeTint(std::mt19937& rng) {
-    static const glm::vec3 kTints[6] = {
-        {1.00f, 0.97f, 0.92f}, // warm cream
-        {0.94f, 0.86f, 0.74f}, // ochre plaster
-        {0.85f, 0.90f, 0.86f}, // pale sage clapboard
-        {0.84f, 0.88f, 0.94f}, // weathered blue-gray
-        {0.96f, 0.88f, 0.82f}, // warm sandstone
-        {0.92f, 0.92f, 0.90f}, // whitewashed timber
+    static const glm::vec3 kTints[10] = {
+        {1.00f, 0.96f, 0.89f}, // warm cream
+        {0.94f, 0.80f, 0.60f}, // golden ochre plaster
+        {0.78f, 0.86f, 0.78f}, // rural sage green
+        {0.76f, 0.83f, 0.92f}, // Nordic slate blue
+        {0.92f, 0.76f, 0.68f}, // warm terracotta wash
+        {0.86f, 0.82f, 0.72f}, // weathered sandstone
+        {0.88f, 0.78f, 0.76f}, // dusty rose stucco
+        {0.80f, 0.84f, 0.80f}, // soft lichen gray
+        {0.90f, 0.84f, 0.68f}, // pale mustard timber
+        {0.95f, 0.94f, 0.90f}, // limewashed white
     };
-    return kTints[rng() % 6];
+    return kTints[rng() % 10];
 }
 
 // ── Generate objects for a chunk (deterministic by chunk coords) ─────
@@ -1208,25 +1223,41 @@ static void generateChunk(int cx, int cz) {
         h.yaw = road.tangentYaw + (sideSign > 0.0f ? 0.0f : (float)M_PI);
         h.wallTint = facade;
 
-        // Level-tailored architecture selection: farmhouses, barns, townhouses & landmarks
+        // Level-tailored architecture selection across all 8 distinct building archetypes
         const LevelSpec& lvl = getLevelSpec(app.wave.number);
-        bool nearRoad = (road.dist < 13.0f);
+        bool nearRoad = (road.dist < 13.5f);
+        float subRoll = r01(cRng);
         if (i == 0 && (r01(cRng) < lvl.landmarkChance)) {
-            h.variant = lvl.preferWaterTower
-                ? (((std::abs(cx + cz) % 3) == 0) ? 3 : 4)
-                : (((std::abs(cx + cz) % 3) == 0) ? 4 : 3);
-            h.scale = 1.58f;
+            int lmMod = std::abs(cx * 3 + cz * 5) % 5;
+            if (lmMod == 0) {
+                h.variant = 6; // Village Stone Church w/ Bell Tower & Spire
+                h.scale = 1.56f;
+            } else if (lvl.preferWaterTower ? (lmMod != 1) : (lmMod == 1)) {
+                h.variant = 4; // Municipal Water Tower
+                h.scale = 1.62f;
+            } else {
+                h.variant = 3; // Galvanized Grain Silo Complex
+                h.scale = 1.60f;
+            }
             h.wallTint = glm::vec3(1.0f);
             h.isLandmark = true;
         } else if (variantRoll < lvl.barnWeight) {
-            h.variant = 1; // Red Timber Barn
-            h.scale = 1.50f + scaleRoll * 0.22f;
+            h.variant = 1; // Red Timber Gambrel Barn
+            h.scale = 1.48f + scaleRoll * 0.24f;
             h.wallTint = glm::vec3(1.0f);
-        } else if (variantRoll < lvl.barnWeight + lvl.townWeight && nearRoad) {
-            h.variant = 2; // Two-Story Townhouse along roads
+        } else if (nearRoad && variantRoll < lvl.barnWeight + 0.12f) {
+            h.variant = 7; // Roadside Gas Station / Country Store w/ Canopy
+            h.scale = 1.42f + scaleRoll * 0.14f;
+            h.wallTint = glm::vec3(1.0f);
+        } else if (variantRoll < lvl.barnWeight + 0.12f + lvl.townWeight && nearRoad) {
+            h.variant = 2; // Two-Story Brick + Siding Townhouse w/ Garage
             h.scale = 1.38f + scaleRoll * 0.20f;
+        } else if (subRoll < 0.48f) {
+            h.variant = 5; // Terracotta Brick Cottage w/ Hipped Clay-Tile Roof
+            h.scale = 1.40f + scaleRoll * 0.24f;
+            h.wallTint = glm::mix(glm::vec3(1.0f), facade, 0.30f);
         } else {
-            h.variant = 0; // Gabled Rural Farmhouse
+            h.variant = 0; // Clapboard Farmhouse w/ Veranda & Dormer
             h.scale = 1.42f + scaleRoll * 0.24f;
         }
 
@@ -1263,14 +1294,24 @@ static void generateChunk(int cx, int cz) {
         t.health = 1.0f;
         t.destroyed = false;
         t.genIdx = i;
-        // Higher terrain & current storm sector bias spruce vs broadleaf oak groves
+        // 5 distinct realistic tree species: Spruce(0), Oak(1), Silver Birch(2), Poplar(3), Autumn Maple(4)
         const LevelSpec& lvl = getLevelSpec(app.wave.number);
         float grove = getForestDensity(px, pz);
-        float pineBias = (py > 2.2f) ? std::max(lvl.pineBias, 0.78f)
-                                     : std::clamp(lvl.pineBias * 0.85f + 0.22f * grove, 0.15f, 0.92f);
-        t.variant = (varRoll < pineBias) ? 0 : 1;
+        float pineBias = (py > 2.2f) ? std::max(lvl.pineBias, 0.72f)
+                                     : std::clamp(lvl.pineBias * 0.72f + 0.18f * grove, 0.14f, 0.78f);
+        if (road.dist < 6.4f && varRoll < 0.42f) {
+            t.variant = 3; // Tall roadside Poplar windbreak
+        } else if (varRoll < pineBias) {
+            t.variant = 0; // Nordic Spruce / Pine
+        } else {
+            float broadRoll = (varRoll - pineBias) / std::max(1.0f - pineBias, 0.01f);
+            if (broadRoll < 0.40f)      t.variant = 1; // Broadleaf Oak
+            else if (broadRoll < 0.68f) t.variant = 2; // Silver Birch
+            else if (broadRoll < 0.84f) t.variant = 4; // Autumn Maple
+            else                        t.variant = 3; // Columnar Poplar
+        }
         t.yaw = yawRoll;
-        t.scale = (1.65f + scRoll * 0.75f) * (0.88f + 0.28f * grove);
+        t.scale = (1.68f + scRoll * 0.76f) * (0.88f + 0.28f * grove);
         if (app.destroyedObjs.count(makeObjKey(cx, cz, 1, t.genIdx))) {
             t.destroyed = true; t.health = 0.0f;
         }
@@ -1315,8 +1356,13 @@ static void generateChunk(int cx, int cz) {
         ChunkProp p;
         p.pos = glm::vec3(px, py - 0.02f, pz);
         p.chunkX = cx; p.chunkZ = cz;
-        p.propType = 1; // parked sedan / pickup truck
-        p.variant = (varRoll < 0.55f) ? 0 : 1;
+        p.propType = 1; // parked sedan / pickup / farm tractor / box truck
+        int biome = sampleParcelBiome(px, pz);
+        if (biome == 1 && varRoll > 0.55f) p.variant = 2; // Farm Tractor near wheat fields
+        else if (varRoll < 0.42f) p.variant = 0;          // Contoured Sedan
+        else if (varRoll < 0.78f) p.variant = 1;          // Pickup Truck
+        else if (varRoll < 0.90f) p.variant = 2;          // Farm Tractor
+        else                      p.variant = 3;          // Delivery Box Truck
         p.paintCol = paint;
         p.yaw = road.tangentYaw;
         p.genIdx = 100 + i;
@@ -1388,7 +1434,7 @@ static void generateChunk(int cx, int cz) {
         v.pos = glm::vec3(px, py, pz);
         v.chunkX = cx; v.chunkZ = cz;
         v.genIdx = i;
-        v.variant = (varRoll < 0.55f) ? 0 : 1;
+        v.variant = (varRoll < 0.40f) ? 0 : (varRoll < 0.74f ? 1 : (varRoll < 0.88f ? 3 : 2));
         v.paintCol = paint;
         RoadSample road = sampleRoadNetwork(px, pz);
         float heading = (road.dist < 8.0f) ? road.tangentYaw : angRoll;
@@ -1964,26 +2010,46 @@ static void main_loop() {
         }
     }
 
-    // ── Vehicles: drive around, avoid water, get destroyed ──
+    // ── Vehicles: follow roads, flee tornado, avoid water & camera lens ──
     for (auto& v : s.vehicles) {
         if (v.destroyed) continue;
         if (!timeFrozen) {
             v.turnTimer -= dt;
-            if (v.turnTimer <= 0.0f) {
-                // Gentle random heading change
-                float turn = (s.rnd01(s.rng) - 0.5f) * 1.5f;
-                float ca = cosf(turn), sa = sinf(turn);
-                v.dir = glm::vec2(v.dir.x * ca - v.dir.y * sa, v.dir.x * sa + v.dir.y * ca);
-                v.turnTimer = 2.0f + s.rnd01(s.rng) * 4.0f;
+            // Flee away from approaching tornado
+            glm::vec2 toTor(s.tornadoPos.x - v.pos.x, s.tornadoPos.y - v.pos.z);
+            float torD = glm::length(toTor);
+            // Smoothly steer clear of camera lens so cars never clip into the viewport
+            glm::vec2 fromCam(v.pos.x - s.camera.pos.x, v.pos.z - s.camera.pos.z);
+            float camD = glm::length(fromCam);
+            if (camD < 5.0f && camD > 0.01f) {
+                glm::vec2 avoid = fromCam / camD;
+                v.dir = glm::normalize(v.dir + avoid * (4.5f * dt));
+            } else if (torD < 16.0f * s.tornadoScale && torD > 0.1f) {
+                glm::vec2 flee = -toTor / torD;
+                v.dir = glm::normalize(v.dir + flee * (3.2f * dt));
+            } else {
+                RoadSample road = sampleRoadNetwork(v.pos.x, v.pos.z);
+                if (road.dist < 5.5f) {
+                    // Align smoothly with county road direction
+                    glm::vec2 roadDir(cosf(road.tangentYaw), sinf(road.tangentYaw));
+                    if (glm::dot(roadDir, v.dir) < 0.0f) roadDir = -roadDir;
+                    v.dir = glm::normalize(glm::mix(v.dir, roadDir, std::min(1.0f, 2.2f * dt)));
+                } else if (v.turnTimer <= 0.0f) {
+                    float turn = (s.rnd01(s.rng) - 0.5f) * 1.4f;
+                    float ca = cosf(turn), sa = sinf(turn);
+                    v.dir = glm::vec2(v.dir.x * ca - v.dir.y * sa, v.dir.x * sa + v.dir.y * ca);
+                    v.turnTimer = 2.0f + s.rnd01(s.rng) * 4.0f;
+                }
             }
-            float nx = v.pos.x + v.dir.x * VEHICLE_SPEED * dt;
-            float nz = v.pos.z + v.dir.y * VEHICLE_SPEED * dt;
+            float spd = (v.variant == 2) ? (VEHICLE_SPEED * 0.62f) : VEHICLE_SPEED;
+            float nx = v.pos.x + v.dir.x * spd * dt;
+            float nz = v.pos.z + v.dir.y * spd * dt;
             float nh = getTerrainHeight(nx, nz);
             if (nh > WATER_LEVEL + 0.15f) {
                 v.pos.x = nx; v.pos.z = nz; v.pos.y = nh;
                 v.yaw = atan2f(-v.dir.y, v.dir.x);
             } else {
-                v.dir = -v.dir;             // hit shore/cliff → turn back
+                v.dir = -v.dir;
                 v.turnTimer = 1.0f + s.rnd01(s.rng) * 2.0f;
             }
         }
@@ -2312,6 +2378,28 @@ static void main_loop() {
         return dist2 < (165.0f * 165.0f);
     };
 
+    // Shared helper: upload a batch of ObjInstance transforms & draw in ONE glDrawElementsInstanced call!
+    auto drawBatch = [&](const SimpleModel& mdl, const std::vector<ObjInstance>& batch) {
+        if (!mdl.vao || batch.empty()) return;
+        glBindBuffer(GL_ARRAY_BUFFER, s.instVBO);
+        if (batch.size() > s.instCapacity) {
+            s.instCapacity = std::max(batch.size() * 2, (size_t)512);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s.instCapacity * sizeof(ObjInstance)),
+                         nullptr, GL_DYNAMIC_DRAW);
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0,
+                        (GLsizeiptr)(batch.size() * sizeof(ObjInstance)), batch.data());
+        glBindVertexArray(mdl.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT,
+                                nullptr, (GLsizei)batch.size());
+    };
+
+    // Reusable per-frame instance buckets (zero per-frame heap churn)
+    static std::vector<ObjInstance> houseBatches[8];
+    static std::vector<ObjInstance> treeBatches[5];
+    static std::vector<ObjInstance> vehBatches[4];
+    static std::vector<ObjInstance> fenceBatch, poleBatch, cowBatch, sheepBatch, birdBatch;
+
     if (useShadows) {
         lightSpace = s.shadowMap.computeLightSpace(shadowFocus, s.dayTime, 34.0f);
         glBindFramebuffer(GL_FRAMEBUFFER, s.shadowMap.fbo);
@@ -2324,78 +2412,80 @@ static void main_loop() {
 
         glUseProgram(s.shadowProgram);
         glUniformMatrix4fv(s.shu.lightSpace, 1, GL_FALSE, glm::value_ptr(lightSpace));
+        glUniform1i(s.shu.instanced, 1);
+        glUniform1i(s.shu.useCutout, 0);
         glUniform1f(s.shu.time, t);
         glUniform3f(s.shu.windSource, s.tornadoPos.x, 0.0f, s.tornadoPos.y);
         glUniform1f(s.shu.windBend, 0.0f);
 
-        // Houses & landmarks cast shadows
+        for (auto& b : houseBatches) b.clear();
         for (const auto& h : s.houses) {
             if (h.destroyed || !inShadowRange(h.pos)) continue;
-            const SimpleModel& mdl = s.houseModels[std::clamp(h.variant, 0, 4)];
-            if (!mdl.vao) continue;
             glm::mat4 m = glm::translate(glm::mat4(1.0f), h.pos);
             m = glm::rotate(m, h.yaw, glm::vec3(0, 1, 0));
             m = glm::scale(m, glm::vec3(h.scale));
-            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            houseBatches[std::clamp(h.variant, 0, 7)].push_back({m, glm::vec4(1.0f)});
         }
+        for (int i = 0; i < 8; ++i) drawBatch(s.houseModels[i], houseBatches[i]);
 
-        // Trees cast swaying shadows
-        glUniform1f(s.shu.windBend, 1.5f);
+        // Trees cast swaying bark + dappled alpha-cutout leaf shadows!
+        for (auto& b : treeBatches) b.clear();
         for (const auto& ct : s.chunkTrees) {
             if (ct.destroyed || !inShadowRange(ct.pos)) continue;
-            const SimpleModel& mdl = s.treeModels[std::clamp(ct.variant, 0, 1)];
-            if (!mdl.vao) continue;
             glm::mat4 m = glm::translate(glm::mat4(1.0f), ct.pos);
             m = glm::rotate(m, ct.yaw, glm::vec3(0, 1, 0));
             m = glm::scale(m, glm::vec3(ct.scale));
-            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            treeBatches[std::clamp(ct.variant, 0, 4)].push_back({m, glm::vec4(1.0f)});
         }
+        glUniform1f(s.shu.windBend, 1.5f);
+        for (int i = 0; i < 5; ++i) drawBatch(s.treeTrunks[i], treeBatches[i]);
+        // Dappled leaf-card shadows
+        glUniform1i(s.shu.useCutout, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1i(s.shu.cutoutTex, 0);
+        glBindTexture(GL_TEXTURE_2D, s.pineTex);
+        drawBatch(s.treeCanopies[0], treeBatches[0]);
+        glBindTexture(GL_TEXTURE_2D, s.leafTex);
+        for (int i = 1; i < 5; ++i) drawBatch(s.treeCanopies[i], treeBatches[i]);
+        glUniform1i(s.shu.useCutout, 0);
         glUniform1f(s.shu.windBend, 0.0f);
 
-        // Props cast shadows
+        // Props & vehicles cast shadows
+        fenceBatch.clear(); poleBatch.clear();
+        for (auto& b : vehBatches) b.clear();
         for (const auto& pr : s.chunkProps) {
             if (pr.destroyed || !inShadowRange(pr.pos)) continue;
-            const SimpleModel* mdl = (pr.propType == 0) ? &s.fence
-                : (pr.propType == 1 ? &s.vehicleModels[std::clamp(pr.variant, 0, 1)] : &s.pole);
             float sc = (pr.propType == 1) ? 0.92f : 1.0f;
-            if (!mdl || !mdl->vao) continue;
             glm::mat4 m = glm::translate(glm::mat4(1.0f), pr.pos);
             m = glm::rotate(m, pr.yaw, glm::vec3(0, 1, 0));
             m = glm::scale(m, glm::vec3(sc));
-            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
-            glBindVertexArray(mdl->vao);
-            glDrawElements(GL_TRIANGLES, mdl->indexCount, GL_UNSIGNED_INT, nullptr);
+            if (pr.propType == 0) fenceBatch.push_back({m, glm::vec4(1.0f)});
+            else if (pr.propType == 1) vehBatches[std::clamp(pr.variant, 0, 3)].push_back({m, glm::vec4(1.0f)});
+            else poleBatch.push_back({m, glm::vec4(1.0f)});
         }
-
-        // Animals cast shadows
-        for (const auto& an : s.animals) {
-            if (an.destroyed || !inShadowRange(an.pos)) continue;
-            const SimpleModel& mdl = (an.species == 1 && s.sheep.vao) ? s.sheep : s.cow;
-            if (!mdl.vao) continue;
-            glm::mat4 m = glm::translate(glm::mat4(1.0f), an.pos);
-            m = glm::rotate(m, an.yaw, glm::vec3(0, 1, 0));
-            m = glm::scale(m, glm::vec3(an.species == 1 ? 0.82f : 0.95f));
-            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
-        }
-
-        // Moving vehicles cast shadows
         for (const auto& v : s.vehicles) {
             if (v.destroyed || !inShadowRange(v.pos)) continue;
-            const SimpleModel& mdl = s.vehicleModels[std::clamp(v.variant, 0, 1)];
-            if (!mdl.vao) continue;
             glm::mat4 m = glm::translate(glm::mat4(1.0f), v.pos);
             m = glm::rotate(m, v.yaw, glm::vec3(0, 1, 0));
             m = glm::scale(m, glm::vec3(0.95f));
-            glUniformMatrix4fv(s.shu.model, 1, GL_FALSE, glm::value_ptr(m));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            vehBatches[std::clamp(v.variant, 0, 3)].push_back({m, glm::vec4(1.0f)});
         }
+        drawBatch(s.fence, fenceBatch);
+        drawBatch(s.pole, poleBatch);
+        for (int i = 0; i < 4; ++i) drawBatch(s.vehicleModels[i], vehBatches[i]);
+
+        // Animals cast shadows
+        cowBatch.clear(); sheepBatch.clear();
+        for (const auto& an : s.animals) {
+            if (an.destroyed || !inShadowRange(an.pos)) continue;
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), an.pos);
+            m = glm::rotate(m, an.yaw, glm::vec3(0, 1, 0));
+            m = glm::scale(m, glm::vec3(an.species == 1 ? 0.82f : 0.95f));
+            if (an.species == 1 && s.sheep.vao) sheepBatch.push_back({m, glm::vec4(1.0f)});
+            else cowBatch.push_back({m, glm::vec4(1.0f)});
+        }
+        drawBatch(s.cow, cowBatch);
+        drawBatch(s.sheep, sheepBatch);
 
         glDisable(GL_POLYGON_OFFSET_FILL);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -2412,6 +2502,7 @@ static void main_loop() {
     glUniformMatrix4fv(mu.proj, 1, GL_FALSE, glm::value_ptr(proj));
     glUniformMatrix4fv(mu.view, 1, GL_FALSE, glm::value_ptr(view));
     glUniformMatrix4fv(mu.lightSpace, 1, GL_FALSE, glm::value_ptr(lightSpace));
+    glUniform1i(mu.instanced, 0);
     glUniform1f(mu.time, t);
     glUniform3fv(mu.camPos, 1, glm::value_ptr(s.camera.pos));
     glUniform1f(mu.lightningFlash, flash);
@@ -2455,7 +2546,10 @@ static void main_loop() {
         glDrawElements(GL_TRIANGLES, s.terrainIndexCount, GL_UNSIGNED_INT, nullptr);
     }
 
-    // -- Buildings, Barns, Townhouses & Landmarks --
+    // ── Batched Hardware-Instanced 3D World Objects (8 buildings, 5 trees, 4 vehicles, props, livestock, birds) ──
+    glUniform1i(mu.instanced, 1);
+
+    // -- 8 Architectural Building Types (instanced!) --
     {
         glUniform1i(mu.objType, 1);
         glUniform1f(mu.enableSwirl, 0.0f);
@@ -2465,12 +2559,10 @@ static void main_loop() {
         glBindTexture(GL_TEXTURE_2D, s.brickTex);
         glUniform1i(mu.albedo, 0);
 
+        for (auto& b : houseBatches) b.clear();
         for (auto& h : s.houses) {
             if (h.destroyed || !inViewCone(h.pos, 6.0f)) continue;
-            const SimpleModel& mdl = s.houseModels[std::clamp(h.variant, 0, 4)];
-            if (!mdl.vao) continue;
             glm::mat4 model = glm::translate(glm::mat4(1.0f), h.pos);
-            // Dramatic suction lean + rattle when damaged!
             float dmg = 1.0f - h.health;
             if (dmg > 0.001f) {
                 float shake = dmg * 0.14f;
@@ -2486,29 +2578,17 @@ static void main_loop() {
             }
             model = glm::rotate(model, h.yaw, glm::vec3(0, 1, 0));
             model = glm::scale(model, glm::vec3(h.scale));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
             glm::vec3 tint = h.wallTint * glm::vec3(1.0f, 1.0f - dmg * 0.28f, 1.0f - dmg * 0.36f);
-            glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            houseBatches[std::clamp(h.variant, 0, 7)].push_back({model, glm::vec4(tint, 1.0f)});
         }
+        for (int i = 0; i < 8; ++i) drawBatch(s.houseModels[i], houseBatches[i]);
     }
 
-    // -- Trees (Multi-tier Spruces & Broadleaf Oaks) --
+    // -- 5 Botanical Tree Species (furrowed bark trunks + double-sided alpha-cutout leaf/needle cards!) --
     {
-        glUniform1i(mu.objType, 2);
-        glUniform1i(mu.hasAlbedo, 1);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, s.leafTex);
-        glUniform1f(mu.windBend, 1.5f);
-        glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
-
+        for (auto& b : treeBatches) b.clear();
         for (auto& ct : s.chunkTrees) {
-            if (ct.destroyed || !inViewCone(ct.pos, 5.0f)) continue;
-            const SimpleModel& mdl = s.treeModels[std::clamp(ct.variant, 0, 1)];
-            if (!mdl.vao) continue;
+            if (ct.destroyed || !inViewCone(ct.pos, 5.5f)) continue;
             glm::mat4 model = glm::translate(glm::mat4(1.0f), ct.pos);
             float dmg = 1.0f - ct.health;
             if (dmg > 0.001f) {
@@ -2525,31 +2605,41 @@ static void main_loop() {
             }
             model = glm::rotate(model, ct.yaw, glm::vec3(0, 1, 0));
             model = glm::scale(model, glm::vec3(ct.scale));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            // Subtle per-tree hue/brightness variation so forests look deeply organic
+            float shade = 0.86f + 0.26f * ((float)((ct.genIdx * 37) % 11) / 10.0f);
+            treeBatches[std::clamp(ct.variant, 0, 4)].push_back({model, glm::vec4(shade, shade * 1.02f, shade * 0.96f, 1.0f)});
         }
+
+        glUniform1f(mu.windBend, 1.5f);
+        // Pass 1: Bark trunks & structural branches
+        glUniform1i(mu.objType, 2);
+        glUniform1i(mu.hasAlbedo, 0);
+        for (int i = 0; i < 5; ++i) drawBatch(s.treeTrunks[i], treeBatches[i]);
+
+        // Pass 2: Alpha-cutout needle/leaf cluster cards (double-sided, backlit SSS, fluttering in wind!)
+        glDisable(GL_CULL_FACE);
+        glUniform1i(mu.objType, 9);
+        glUniform1i(mu.hasAlbedo, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1i(mu.albedo, 0);
+        glBindTexture(GL_TEXTURE_2D, s.pineTex);
+        drawBatch(s.treeCanopies[0], treeBatches[0]);
+        glBindTexture(GL_TEXTURE_2D, s.leafTex);
+        for (int i = 1; i < 5; ++i) drawBatch(s.treeCanopies[i], treeBatches[i]);
         glUniform1f(mu.windBend, 0.0f);
     }
 
-    // -- Props (post-and-rail fences, parked sedans/pickups, utility poles) --
+    // -- Props, Parked & Moving Vehicles (Sedan, Pickup, Farm Tractor, Box Truck), Livestock & Birds --
     {
         glUniform1i(mu.objType, 5);
         glUniform1f(mu.enableSwirl, 0.0f);
         glUniform1i(mu.hasAlbedo, 0);
+        glUniform1f(mu.opacity, 1.0f);
 
+        fenceBatch.clear(); poleBatch.clear();
+        for (auto& b : vehBatches) b.clear();
         for (auto& pr : s.chunkProps) {
             if (pr.destroyed || !inViewCone(pr.pos, 4.0f)) continue;
-            const SimpleModel* mdl = nullptr;
-            glm::vec3 tint(1.0f);
-            float sc = 1.0f;
-            if (pr.propType == 0) { mdl = &s.fence; tint = glm::vec3(1.0f); sc = 1.05f; }
-            else if (pr.propType == 1) { mdl = &s.vehicleModels[std::clamp(pr.variant, 0, 1)]; tint = pr.paintCol; sc = 0.92f; }
-            else { mdl = &s.pole; tint = glm::vec3(1.0f); sc = 1.0f; }
-            if (!mdl || !mdl->vao) continue;
-
             glm::mat4 model = glm::translate(glm::mat4(1.0f), pr.pos);
             model = glm::rotate(model, pr.yaw, glm::vec3(0, 1, 0));
             if (pr.health < 1.0f) {
@@ -2558,96 +2648,63 @@ static void main_loop() {
                     (s.rnd01(s.rng) - 0.5f) * shake, 0.0f,
                     (s.rnd01(s.rng) - 0.5f) * shake));
             }
-            model = glm::scale(model, glm::vec3(sc));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glUniform1f(mu.opacity, 1.0f);
-            glBindVertexArray(mdl->vao);
-            glDrawElements(GL_TRIANGLES, mdl->indexCount, GL_UNSIGNED_INT, nullptr);
+            if (pr.propType == 0) {
+                model = glm::scale(model, glm::vec3(1.05f));
+                fenceBatch.push_back({model, glm::vec4(1.0f)});
+            } else if (pr.propType == 1) {
+                model = glm::scale(model, glm::vec3(0.92f));
+                vehBatches[std::clamp(pr.variant, 0, 3)].push_back({model, glm::vec4(pr.paintCol, 1.0f)});
+            } else {
+                poleBatch.push_back({model, glm::vec4(1.0f)});
+            }
         }
-    }
-
-    // -- Animals (detailed cows & fluffy sheep) --
-    if (!s.animals.empty() && s.cow.vao) {
-        glUniform1i(mu.objType, 5);
-        glUniform1f(mu.enableSwirl, 0.0f);
-        glUniform1i(mu.hasAlbedo, 0);
-        glUniform1f(mu.opacity, 1.0f);
-
-        for (const auto& an : s.animals) {
-            if (an.destroyed || !inViewCone(an.pos, 3.0f)) continue;
-            const SimpleModel& mdl = (an.species == 1 && s.sheep.vao) ? s.sheep : s.cow;
-            float bobSpeed = (an.species == 1) ? 11.0f : 9.0f;
-            float bob = (an.speed > 0.1f)
-                ? fabsf(sinf(t * bobSpeed + (float)an.genIdx * 2.1f)) * 0.055f : 0.0f;
-            glm::mat4 model = glm::translate(glm::mat4(1.0f),
-                                  glm::vec3(an.pos.x, an.pos.y + bob, an.pos.z));
-            model = glm::rotate(model, an.yaw, glm::vec3(0, 1, 0));
-            float sc = (an.species == 1) ? 0.82f : 0.95f;
-            model = glm::scale(model, glm::vec3(sc));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glm::vec3 tint;
-            if (an.species == 1)
-                tint = glm::vec3(1.0f, 1.0f, 0.98f);
-            else
-                tint = (an.genIdx % 2 == 0)
-                    ? glm::vec3(1.0f, 1.0f, 1.0f) : glm::vec3(0.76f, 0.56f, 0.42f);
-            glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
-        }
-    }
-
-    // -- Moving vehicles (sedans & pickup trucks with glowing headlights/taillights) --
-    if (!s.vehicles.empty() && s.vehicleModels[0].vao) {
-        glUniform1i(mu.objType, 5);
-        glUniform1f(mu.enableSwirl, 0.0f);
-        glUniform1i(mu.hasAlbedo, 0);
-        glUniform1f(mu.opacity, 1.0f);
-
         for (const auto& v : s.vehicles) {
             if (v.destroyed || !inViewCone(v.pos, 4.0f)) continue;
-            const SimpleModel& mdl = s.vehicleModels[std::clamp(v.variant, 0, 1)];
-            if (!mdl.vao) continue;
             glm::mat4 model = glm::translate(glm::mat4(1.0f), v.pos);
             model = glm::rotate(model, v.yaw, glm::vec3(0, 1, 0));
             model = glm::scale(model, glm::vec3(0.95f));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glUniform3fv(mu.tint, 1, glm::value_ptr(v.paintCol));
-            glBindVertexArray(mdl.vao);
-            glDrawElements(GL_TRIANGLES, mdl.indexCount, GL_UNSIGNED_INT, nullptr);
+            vehBatches[std::clamp(v.variant, 0, 3)].push_back({model, glm::vec4(v.paintCol, 1.0f)});
         }
-    }
+        drawBatch(s.fence, fenceBatch);
+        drawBatch(s.pole, poleBatch);
+        for (int i = 0; i < 4; ++i) drawBatch(s.vehicleModels[i], vehBatches[i]);
 
-    // -- Birds (flapping V shapes) --
-    if (!s.birds.empty() && s.bird.vao) {
-        glUniform1i(mu.objType, 5);
-        glUniform1f(mu.enableSwirl, 0.0f);
-        glUniform1i(mu.hasAlbedo, 0);
-        glUniform1f(mu.opacity, 1.0f);
-        glBindVertexArray(s.bird.vao);
+        // Cows & Sheep
+        cowBatch.clear(); sheepBatch.clear();
+        for (const auto& an : s.animals) {
+            if (an.destroyed || !inViewCone(an.pos, 3.0f)) continue;
+            float bobSpeed = (an.species == 1) ? 11.0f : 9.0f;
+            float bob = (an.speed > 0.1f)
+                ? fabsf(sinf(t * bobSpeed + (float)an.genIdx * 2.1f)) * 0.055f : 0.0f;
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(an.pos.x, an.pos.y + bob, an.pos.z));
+            model = glm::rotate(model, an.yaw, glm::vec3(0, 1, 0));
+            model = glm::scale(model, glm::vec3(an.species == 1 ? 0.82f : 0.95f));
+            if (an.species == 1 && s.sheep.vao) {
+                sheepBatch.push_back({model, glm::vec4(1.0f, 1.0f, 0.98f, 1.0f)});
+            } else {
+                glm::vec3 tint = (an.genIdx % 2 == 0) ? glm::vec3(1.0f) : glm::vec3(0.76f, 0.56f, 0.42f);
+                cowBatch.push_back({model, glm::vec4(tint, 1.0f)});
+            }
+        }
+        drawBatch(s.cow, cowBatch);
+        drawBatch(s.sheep, sheepBatch);
 
+        // Birds
+        birdBatch.clear();
         for (const auto& b : s.birds) {
             if (b.destroyed) continue;
-            float flap = 0.5f + 0.5f * sinf(b.flapPhase);   // 0..1 wing beat
+            float flap = 0.5f + 0.5f * sinf(b.flapPhase);
             glm::mat4 model = glm::translate(glm::mat4(1.0f), b.pos);
             model = glm::rotate(model, b.yaw, glm::vec3(0, 1, 0));
             model = glm::scale(model, glm::vec3(0.9f, 0.6f + 0.7f * flap, 0.9f));
-            glm::mat3 nm = normalMat3(model);
-            glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-            glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-            glm::vec3 tint = (b.genIdx % 2 == 0)
-                ? glm::vec3(0.2f, 0.2f, 0.24f) : glm::vec3(0.35f, 0.28f, 0.22f);
-            glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
-            glDrawElements(GL_TRIANGLES, s.bird.indexCount, GL_UNSIGNED_INT, nullptr);
+            glm::vec3 tint = (b.genIdx % 2 == 0) ? glm::vec3(0.20f, 0.20f, 0.24f) : glm::vec3(0.35f, 0.28f, 0.22f);
+            birdBatch.push_back({model, glm::vec4(tint, 1.0f)});
         }
+        drawBatch(s.bird, birdBatch);
     }
+
+    // Return to standard single-object mode for translucent passes (water, power-ups, tornado, debris)
+    glUniform1i(mu.instanced, 0);
 
     // ── Hardware-instanced 3D Ground Cover (boulders, hay bales & wind-swaying grass/wheat) ──
     if (s.coverProgram) {
@@ -3791,6 +3848,7 @@ int main() {
         m.model       = glGetUniformLocation(p, "uModel");
         m.normalMat   = glGetUniformLocation(p, "uNormalMat");
         m.lightSpace  = glGetUniformLocation(p, "uLightSpace");
+        m.instanced   = glGetUniformLocation(p, "uInstanced");
         m.time        = glGetUniformLocation(p, "uTime");
         m.camPos      = glGetUniformLocation(p, "uCamPos");
         m.enableSwirl = glGetUniformLocation(p, "uEnableSwirl");
@@ -3820,9 +3878,12 @@ int main() {
         GLuint p = app.shadowProgram;
         app.shu.lightSpace = glGetUniformLocation(p, "uLightSpace");
         app.shu.model      = glGetUniformLocation(p, "uModel");
+        app.shu.instanced  = glGetUniformLocation(p, "uInstanced");
         app.shu.time       = glGetUniformLocation(p, "uTime");
         app.shu.windBend   = glGetUniformLocation(p, "uWindBend");
         app.shu.windSource = glGetUniformLocation(p, "uWindSource");
+        app.shu.useCutout  = glGetUniformLocation(p, "uUseCutout");
+        app.shu.cutoutTex  = glGetUniformLocation(p, "uCutoutTex");
     }
     {
         GLuint p = app.particleProgram;
@@ -3958,15 +4019,40 @@ int main() {
     }
 
     // ══════════════════════════════════════
-    // Detailed 3D props, vehicles, livestock & birds (src/meshes.h)
+    // Shared hardware-instancing VBO + 3D props, 4 contoured vehicles, livestock & birds
     // ══════════════════════════════════════
-    buildFenceMesh(app.fence);
-    buildPowerPoleMesh(app.pole);
-    buildSedanMesh(app.vehicleModels[0]);
-    buildPickupMesh(app.vehicleModels[1]);
-    buildCowMesh(app.cow);
-    buildSheepMesh(app.sheep);
-    buildBirdMesh(app.bird);
+    glGenBuffers(1, &app.instVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, app.instVBO);
+    app.instCapacity = 512;
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(app.instCapacity * sizeof(ObjInstance)), nullptr, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    auto attachInst = [&](SimpleModel& mdl) {
+        if (!mdl.vao) return;
+        glBindVertexArray(mdl.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, app.instVBO);
+        for (int col = 0; col < 4; ++col) {
+            glEnableVertexAttribArray(4 + col);
+            glVertexAttribPointer(4 + col, 4, GL_FLOAT, GL_FALSE, sizeof(ObjInstance),
+                                  (void*)(col * sizeof(glm::vec4)));
+            glVertexAttribDivisor(4 + col, 1);
+        }
+        glEnableVertexAttribArray(8);
+        glVertexAttribPointer(8, 4, GL_FLOAT, GL_FALSE, sizeof(ObjInstance),
+                              (void*)offsetof(ObjInstance, tint));
+        glVertexAttribDivisor(8, 1);
+        glBindVertexArray(0);
+    };
+
+    buildFenceMesh(app.fence);              attachInst(app.fence);
+    buildPowerPoleMesh(app.pole);           attachInst(app.pole);
+    buildSedanMesh(app.vehicleModels[0]);   attachInst(app.vehicleModels[0]);
+    buildPickupMesh(app.vehicleModels[1]);  attachInst(app.vehicleModels[1]);
+    buildTractorMesh(app.vehicleModels[2]); attachInst(app.vehicleModels[2]);
+    buildBoxTruckMesh(app.vehicleModels[3]);attachInst(app.vehicleModels[3]);
+    buildCowMesh(app.cow);                  attachInst(app.cow);
+    buildSheepMesh(app.sheep);              attachInst(app.sheep);
+    buildBirdMesh(app.bird);                attachInst(app.bird);
 
     // ══════════════════════════════════════
     // Tornado meshes — 3 volumetric layers:
@@ -4157,16 +4243,26 @@ int main() {
     }
 
     // ══════════════════════════════════════
-    // Detailed architectural buildings, trees, debris & ground target ring (src/meshes.h)
+    // 8 Architectural Buildings, 5 Leaf-Card Tree Species, Debris & Beacon Ring (src/meshes.h)
     // ══════════════════════════════════════
-    buildFarmhouseMesh(app.houseModels[0]);
-    buildBarnMesh(app.houseModels[1]);
-    buildTownhouseMesh(app.houseModels[2]);
-    buildSiloMesh(app.houseModels[3]);
-    buildWaterTowerMesh(app.houseModels[4]);
+    buildFarmhouseMesh(app.houseModels[0]);    attachInst(app.houseModels[0]);
+    buildBarnMesh(app.houseModels[1]);         attachInst(app.houseModels[1]);
+    buildTownhouseMesh(app.houseModels[2]);    attachInst(app.houseModels[2]);
+    buildSiloMesh(app.houseModels[3]);         attachInst(app.houseModels[3]);
+    buildWaterTowerMesh(app.houseModels[4]);   attachInst(app.houseModels[4]);
+    buildBrickCottageMesh(app.houseModels[5]); attachInst(app.houseModels[5]);
+    buildChurchMesh(app.houseModels[6]);       attachInst(app.houseModels[6]);
+    buildGasStationMesh(app.houseModels[7]);   attachInst(app.houseModels[7]);
 
-    buildPineTreeMesh(app.treeModels[0]);
-    buildOakTreeMesh(app.treeModels[1]);
+    buildSpruceTree(app.treeTrunks[0], app.treeCanopies[0]);
+    buildOakTree   (app.treeTrunks[1], app.treeCanopies[1]);
+    buildBirchTree (app.treeTrunks[2], app.treeCanopies[2]);
+    buildPoplarTree(app.treeTrunks[3], app.treeCanopies[3]);
+    buildMapleTree (app.treeTrunks[4], app.treeCanopies[4]);
+    for (int i = 0; i < 5; ++i) {
+        attachInst(app.treeTrunks[i]);
+        attachInst(app.treeCanopies[i]);
+    }
 
     buildDebrisShapes(app.debrisModels[0], app.debrisModels[1], app.debrisModels[2]);
     buildGroundRingMesh(app.groundRing, 0.78f, 1.02f, 36);
@@ -4322,9 +4418,11 @@ int main() {
         }
     };
     for (auto& hm : app.houseModels) delModel(hm);
-    for (auto& tm : app.treeModels) delModel(tm);
+    for (auto& tm : app.treeTrunks) delModel(tm);
+    for (auto& cm : app.treeCanopies) delModel(cm);
     for (auto& vm : app.vehicleModels) delModel(vm);
     for (auto& dm : app.debrisModels) delModel(dm);
+    if (app.instVBO) { glDeleteBuffers(1, &app.instVBO); app.instVBO = 0; }
     delModel(app.sheep);
     delModel(app.groundRing);
     delModel(app.debrisCube);

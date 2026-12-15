@@ -6,9 +6,9 @@ in vec3 vLocalPos;
 in float vHeight;
 in vec2 vUV;
 in vec4 vLightSpacePos;
+in vec3 vTint;
 out vec4 FragColor;
 
-uniform vec3  uTint;
 uniform vec3  uCamPos;
 uniform float uOpacity;
 uniform int   uObjType;       // 0/4=tornado, 1=house, 2=tree, 3=ground, 5=prop/veh/animal/debris, 6=water, 7=scorch, 8=emissive, 9=foliage-card
@@ -234,7 +234,7 @@ void main() {
 
         // Keep distinctive architectural material colors (brick, slate, wood) while tinting stucco/clapboard facades
         float tintMask = smoothstep(0.56, 0.82, lum) * (1.0 - float(isGlass)) * (1.0 - float(isRoof)) * (1.0 - float(isMetal));
-        vec3 base = vCol * mix(vec3(1.0), uTint, 0.28 + 0.72 * tintMask);
+        vec3 base = vCol * mix(vec3(1.0), vTint, 0.28 + 0.72 * tintMask);
 
         float roughness = 0.78;
         float metallic = 0.0;
@@ -333,7 +333,7 @@ void main() {
         // Blend card normal outward/upward for soft organic canopy volume shading
         vec3 surfN = normalize(mix(cardN, normalize(vec3(vLocalPos.x, max(vLocalPos.y, 0.35), vLocalPos.z)), 0.52));
 
-        vec3 base = tex.rgb * vCol * uTint;
+        vec3 base = tex.rgb * vCol * vTint;
         base *= mix(vec3(1.0), uBiomeTint, 0.32);
 
         float canopyAO = clamp(0.54 + 0.52 * smoothstep(0.25, 1.85, vHeight), 0.48, 1.08);
@@ -350,7 +350,7 @@ void main() {
 
     } else if (uObjType == 2) {
         // ── Trees (furrowed bark trunks + branches + legacy canopy fallback) ──
-        vec3 base = vCol * uTint;
+        vec3 base = vCol * vTint;
         bool isTrunk = (vCol.r > vCol.g * 1.08) || (vHeight < 0.52 && vCol.r > 0.65 && vCol.b > 0.65) || (vCol.r > 0.72 && vCol.g > 0.70 && vCol.b > 0.64);
         vec3 surfN = N;
         if (!isTrunk) {
@@ -605,7 +605,7 @@ void main() {
                              && vCol.r > 0.90 && vCol.g > 0.90 && vCol.b > 0.90);
 
         vec3 base = (isCarGlass || isEmissiveLight || isDarkRubber || isSilverRim)
-                  ? vCol : (vCol * uTint);
+                  ? vCol : (vCol * vTint);
         float roughness = 0.74;
         float metallic = 0.0;
         vec3 emissive = vec3(0.0);
@@ -636,7 +636,7 @@ void main() {
         vec3 F0 = mix(vec3(0.04), base, metallic);
         vec3 spec = pbrSpec(N, V, L, F0, roughness) * shadow;
         float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-        vec3 envRefl = mix(fogColor, skyAmb * 1.8, 0.5) * fres * (isCarPaint ? 0.42 : (isSilverRim ? 0.55 : 0.10));
+        vec3 envRefl = mix(fogColor, skyAmb * 1.6, 0.45) * fres * (isCarPaint ? 0.24 : (isSilverRim ? 0.48 : 0.08));
 
         vec3 lit = base * (1.0 - metallic * 0.78) * (hemiLight + directCol * NdotL * shadow + lightningCol * (0.45 + 0.55 * NdotL))
                  + directCol * spec + envRefl + emissive;
@@ -646,7 +646,7 @@ void main() {
     } else if (uObjType == 8) {
         // ── Emissive Effects (Power-ups, Ground Steering Beacon Ring, 3D Lightning Bolts) ──
         float fres = pow(1.0 - max(dot(N, V), 0.0), 2.2);
-        vec3 glow = (vCol * uTint) * (0.85 + 0.95 * fres + 0.35 * max(dot(N, L), 0.0));
+        vec3 glow = (vCol * vTint) * (0.85 + 0.95 * fres + 0.35 * max(dot(N, L), 0.0));
         outCol = glow;
         outAlpha = uOpacity;
 
@@ -681,9 +681,9 @@ void main() {
         vec3 baseCloud = mix(vaporDark, vaporLight, smoothstep(0.22, 0.82, cloud));
         baseCloud = mix(baseCloud, dirtCol, dustMix);
 
-        float skinLum = max(uTint.r, max(uTint.g, uTint.b));
-        float skinSat = skinLum - min(uTint.r, min(uTint.g, uTint.b));
-        vec3 tinted = mix(baseCloud * uTint, baseCloud * mix(vec3(1.0), uTint * 1.35, 0.85), clamp(skinSat * 1.4, 0.0, 1.0));
+        float skinLum = max(vTint.r, max(vTint.g, vTint.b));
+        float skinSat = skinLum - min(vTint.r, min(vTint.g, vTint.b));
+        vec3 tinted = mix(baseCloud * vTint, baseCloud * mix(vec3(1.0), vTint * 1.35, 0.85), clamp(skinSat * 1.4, 0.0, 1.0));
 
         float cNdotL = dot(cN, L) * 0.5 + 0.5;
         float forwardScatter = pow(clamp(dot(-V, L), 0.0, 1.0), 3.0) * (1.0 - cloud * 0.55) * dayBright;
@@ -692,7 +692,7 @@ void main() {
         lit += directCol * forwardScatter * 0.32 + skyAmb * rimGlow * 0.38;
 
         if (skinSat > 0.30) {
-            lit += uTint * (0.14 + 0.22 * smoothstep(0.45, 0.85, n2));
+            lit += vTint * (0.14 + 0.22 * smoothstep(0.45, 0.85, n2));
         }
 
         outCol = lit;
