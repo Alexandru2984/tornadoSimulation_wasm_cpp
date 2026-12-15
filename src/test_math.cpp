@@ -386,6 +386,8 @@ TEST(road_network_and_forest_density_are_finite_and_bounded) {
         if (r.dist < 2.3f) ++nearRoad;
         float f = getForestDensity((float)i, (float)(i * 3));
         ASSERT_TRUE(std::isfinite(f) && f >= 0.0f && f <= 1.0f);
+        int b = sampleParcelBiome((float)i, (float)(i * 2 - 30));
+        ASSERT_TRUE(b >= 0 && b <= 3);
     }
     ASSERT_TRUE(nearRoad > 0);
 }

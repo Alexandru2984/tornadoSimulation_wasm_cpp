@@ -113,3 +113,20 @@ inline float getForestDensity(float x, float z) {
     float n = fbmNoise(x * 0.022f + 130.0f, z * 0.022f - 85.0f, 3, 0.5f);
     return glm::clamp(n * 0.5f + 0.5f, 0.0f, 1.0f);
 }
+
+// Deterministic countryside parcel biome (synced with shaders/fragment.glsl)
+// Returns: 0 = lush pasture/meadow, 1 = golden wheat field, 2 = dark plowed soil, 3 = dry steppe/scrub
+inline int sampleParcelBiome(float x, float z) {
+    float ox = (float)(g_worldSeed % 97u) * 0.5f;
+    float oz = (float)((g_worldSeed / 97u) % 97u) * 0.5f;
+    float wx = (x + ox) + sinf((z + oz) * 0.045f) * 4.2f;
+    float wz = (z + oz) + cosf((x + ox) * 0.045f) * 4.2f;
+    int px = (int)floorf(wx / 26.0f);
+    int pz = (int)floorf(wz / 26.0f);
+    // Match GLSL hash21(vec2(px, pz)) deterministically enough for matching grass/hay-bale regions
+    float hx = fmodf(fabsf(sinf((float)px * 127.1f + (float)pz * 311.7f) * 43758.5453f), 1.0f);
+    if (hx < 0.42f) return 0; // lush meadow
+    if (hx < 0.70f) return 1; // golden wheat
+    if (hx < 0.84f) return 2; // plowed loam
+    return 3;                 // dry prairie / scrub
+}

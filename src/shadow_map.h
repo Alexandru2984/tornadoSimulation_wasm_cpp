@@ -57,7 +57,7 @@ struct ShadowMap {
 
     // Compute a texel-snapped orthographic light-space matrix focused around
     // `focusCenter` so shadow edges never crawl as the camera moves.
-    glm::mat4 computeLightSpace(const glm::vec3& focusCenter, float timeOfDay, float halfExtent = 46.0f) const {
+    glm::mat4 computeLightSpace(const glm::vec3& focusCenter, float timeOfDay, float halfExtent = 34.0f) const {
         float sunAngle = (timeOfDay - 0.25f) * 6.2831853f;
         glm::vec3 sunDir = glm::normalize(glm::vec3(cosf(sunAngle) * 0.72f, sinf(sunAngle), -0.45f));
         glm::vec3 lightDir;

@@ -51,15 +51,24 @@
 #include "shadow_map.h"
 #include "textures.h"
 #include "levels.h"
+#include "ground_cover.h"
 
 // Uniform location caches
 struct MainUniforms {
     GLint proj=-1, view=-1, model=-1, normalMat=-1, lightSpace=-1, time=-1, camPos=-1;
     GLint enableSwirl=-1, tint=-1, opacity=-1, objType=-1, hasAlbedo=-1, albedo=-1;
+    GLint texSiding=-1, texRoof=-1, texMetal=-1;
     GLint shadowMap=-1, shadowsEnabled=-1;
     GLint lightningFlash=-1, windBend=-1, windSource=-1;
     GLint timeOfDay=-1, waterLevel=-1, weather=-1, efScale=-1;
     GLint tornadoPos=-1, tornadoScale=-1, biomeTint=-1, roadOffset=-1;
+};
+struct CoverUniforms {
+    GLint proj=-1, view=-1, lightSpace=-1, camPos=-1, time=-1;
+    GLint tornadoPos=-1, tornadoScale=-1, weather=-1, efScale=-1;
+    GLint windFactor=-1, fadeNear=-1, fadeFar=-1;
+    GLint albedo=-1, useCutout=-1, shadowMap=-1, shadowsEnabled=-1;
+    GLint timeOfDay=-1, lightningFlash=-1;
 };
 struct ShadowUniforms {
     GLint lightSpace=-1, model=-1, time=-1, windBend=-1, windSource=-1;
@@ -328,8 +337,14 @@ struct AppState {
     SimpleModel debrisModels[3];  // 0=plank, 1=roof sheet, 2=brick
     SimpleModel groundRing;       // ground target / landmark beacon ring
 
-    // Textures
-    GLuint brickTex = 0, leafTex = 0;
+    // Textures (PBR architectural + alpha-cutout foliage/grass)
+    GLuint brickTex = 0, sidingTex = 0, roofTex = 0, metalTex = 0;
+    GLuint leafTex = 0, pineTex = 0, grassTex = 0;
+
+    // Hardware-instanced 3D ground cover (grass/wheat tufts, boulders, hay bales)
+    GLuint coverProgram = 0;
+    CoverUniforms cu;
+    GroundCoverSystem groundCover;
 
     // Uniform location caches
     MainUniforms mu;
@@ -2279,14 +2294,15 @@ static void main_loop() {
     // ════════════════════════════════
     // SHADOW PASS (directional sun/moon depth map)
     // ════════════════════════════════
-    glm::vec3 shadowFocus = glm::mix(s.camera.pos, glm::vec3(s.tornadoPos.x, 0.0f, s.tornadoPos.y), 0.45f);
+    glm::vec3 shadowFocus = glm::mix(s.camera.pos + glm::vec3(camForward.x, 0.0f, camForward.z) * 14.0f,
+                                     glm::vec3(s.tornadoPos.x, 0.0f, s.tornadoPos.y), 0.45f);
     bool useShadows = (g_qualityLevel >= 1 && s.shadowMap.ready && s.shadowProgram != 0);
     glm::mat4 lightSpace(1.0f);
     // Fast frustum & shadow-bounds culling helpers (cuts ~65% wasted draw calls)
     auto inShadowRange = [&](const glm::vec3& pos) {
         float dx = pos.x - shadowFocus.x;
         float dz = pos.z - shadowFocus.z;
-        return (dx * dx + dz * dz) < (50.0f * 50.0f);
+        return (dx * dx + dz * dz) < (40.0f * 40.0f);
     };
     auto inViewCone = [&](const glm::vec3& pos, float pad) {
         glm::vec3 d = pos - s.camera.pos;
@@ -2297,7 +2313,7 @@ static void main_loop() {
     };
 
     if (useShadows) {
-        lightSpace = s.shadowMap.computeLightSpace(shadowFocus, s.dayTime, 44.0f);
+        lightSpace = s.shadowMap.computeLightSpace(shadowFocus, s.dayTime, 34.0f);
         glBindFramebuffer(GL_FRAMEBUFFER, s.shadowMap.fbo);
         glViewport(0, 0, s.shadowMap.size, s.shadowMap.size);
         glClear(GL_DEPTH_BUFFER_BIT);
@@ -2413,6 +2429,15 @@ static void main_loop() {
     glBindTexture(GL_TEXTURE_2D, useShadows ? s.shadowMap.depthTex : 0);
     glUniform1i(mu.shadowMap, 1);
     glUniform1i(mu.shadowsEnabled, useShadows ? 1 : 0);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, s.sidingTex);
+    glUniform1i(mu.texSiding, 2);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, s.roofTex);
+    glUniform1i(mu.texRoof, 3);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, s.metalTex);
+    glUniform1i(mu.texMetal, 4);
     glActiveTexture(GL_TEXTURE0);
 
     // -- Terrain ground --
@@ -2622,6 +2647,61 @@ static void main_loop() {
             glUniform3fv(mu.tint, 1, glm::value_ptr(tint));
             glDrawElements(GL_TRIANGLES, s.bird.indexCount, GL_UNSIGNED_INT, nullptr);
         }
+    }
+
+    // ── Hardware-instanced 3D Ground Cover (boulders, hay bales & wind-swaying grass/wheat) ──
+    if (s.coverProgram) {
+        s.groundCover.update(s.camera.pos, g_qualityLevel, s.biomeTint);
+        glUseProgram(s.coverProgram);
+        glUniformMatrix4fv(s.cu.proj, 1, GL_FALSE, glm::value_ptr(proj));
+        glUniformMatrix4fv(s.cu.view, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(s.cu.lightSpace, 1, GL_FALSE, glm::value_ptr(lightSpace));
+        glUniform3fv(s.cu.camPos, 1, glm::value_ptr(s.camera.pos));
+        glUniform1f(s.cu.time, t);
+        glUniform2fv(s.cu.tornadoPos, 1, glm::value_ptr(s.tornadoPos));
+        glUniform1f(s.cu.tornadoScale, s.tornadoScale);
+        glUniform1f(s.cu.weather, s.weatherIntensity);
+        glUniform1f(s.cu.efScale, (float)std::clamp(s.wave.efScale, 0, 5));
+        glUniform1f(s.cu.timeOfDay, s.dayTime);
+        glUniform1f(s.cu.lightningFlash, flash);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, useShadows ? s.shadowMap.depthTex : 0);
+        glUniform1i(s.cu.shadowMap, 1);
+        glUniform1i(s.cu.shadowsEnabled, useShadows ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0);
+
+        // Solid rocks & hay bales (1 draw call each)
+        glUniform1i(s.cu.useCutout, 0);
+        glUniform1f(s.cu.windFactor, 0.0f);
+        glUniform1f(s.cu.fadeNear, 42.0f);
+        glUniform1f(s.cu.fadeFar, 58.0f);
+        if (s.groundCover.rocks.instanceCount > 0) {
+            glBindVertexArray(s.groundCover.rocks.vao);
+            glDrawElementsInstanced(GL_TRIANGLES, s.groundCover.rocks.indexCount, GL_UNSIGNED_INT,
+                                    nullptr, s.groundCover.rocks.instanceCount);
+        }
+        if (s.groundCover.bales.instanceCount > 0) {
+            glBindVertexArray(s.groundCover.bales.vao);
+            glDrawElementsInstanced(GL_TRIANGLES, s.groundCover.bales.indexCount, GL_UNSIGNED_INT,
+                                    nullptr, s.groundCover.bales.instanceCount);
+        }
+
+        // Alpha-cutout wind-swaying 3D grass & golden wheat tufts (1 draw call, double-sided!)
+        if (s.groundCover.grass.instanceCount > 0) {
+            glDisable(GL_CULL_FACE);
+            glUniform1i(s.cu.useCutout, 1);
+            glUniform1f(s.cu.windFactor, 1.0f);
+            float gNear = (g_qualityLevel == 0) ? 12.0f : (g_qualityLevel == 1 ? 18.0f : 23.0f);
+            float gFar  = (g_qualityLevel == 0) ? 18.0f : (g_qualityLevel == 1 ? 26.0f : 33.0f);
+            glUniform1f(s.cu.fadeNear, gNear);
+            glUniform1f(s.cu.fadeFar, gFar);
+            glBindTexture(GL_TEXTURE_2D, s.grassTex);
+            glUniform1i(s.cu.albedo, 0);
+            glBindVertexArray(s.groundCover.grass.vao);
+            glDrawElementsInstanced(GL_TRIANGLES, s.groundCover.grass.indexCount, GL_UNSIGNED_INT,
+                                    nullptr, s.groundCover.grass.instanceCount);
+        }
+        glBindVertexArray(0);
     }
 
     // ── 3D Supercell Sky & Overhead Mesocyclone Wall Cloud (Early-Z at depth 1.0) ──
@@ -3685,6 +3765,23 @@ int main() {
         }
     }
 
+    // ── Load & compile instanced ground-cover shaders (grass/wheat tufts, boulders, hay bales) ──
+    {
+        std::string cvs = loadFile("shaders/cover_vertex.glsl");
+        std::string cfs = loadFile("shaders/cover_fragment.glsl");
+        if (cvs.empty() || cfs.empty()) {
+            cvs = loadFile("../shaders/cover_vertex.glsl");
+            cfs = loadFile("../shaders/cover_fragment.glsl");
+        }
+        cvs = adaptShaderSource(cvs, false);
+        cfs = adaptShaderSource(cfs, true);
+        GLuint cv = compileShader(GL_VERTEX_SHADER, cvs.c_str());
+        GLuint cf = compileShader(GL_FRAGMENT_SHADER, cfs.c_str());
+        app.coverProgram = linkProgram(cv, cf);
+        glDeleteShader(cv); glDeleteShader(cf);
+        if (!app.coverProgram) { std::cerr << "Ground cover shader program failed (disabled).\n"; }
+    }
+
     // ── Cache uniform locations ──
     {
         GLuint p = app.program;
@@ -3702,6 +3799,9 @@ int main() {
         m.objType     = glGetUniformLocation(p, "uObjType");
         m.hasAlbedo   = glGetUniformLocation(p, "uHasAlbedo");
         m.albedo      = glGetUniformLocation(p, "uAlbedo");
+        m.texSiding   = glGetUniformLocation(p, "uTexSiding");
+        m.texRoof     = glGetUniformLocation(p, "uTexRoof");
+        m.texMetal    = glGetUniformLocation(p, "uTexMetal");
         m.shadowMap   = glGetUniformLocation(p, "uShadowMap");
         m.shadowsEnabled = glGetUniformLocation(p, "uShadowsEnabled");
         m.lightningFlash = glGetUniformLocation(p, "uLightningFlash");
@@ -3765,12 +3865,39 @@ int main() {
         GLuint p = app.hudProgram;
         app.hu.fontTex = glGetUniformLocation(p, "uFontTex");
     }
+    if (app.coverProgram) {
+        GLuint p = app.coverProgram;
+        app.cu.proj           = glGetUniformLocation(p, "uProj");
+        app.cu.view           = glGetUniformLocation(p, "uView");
+        app.cu.lightSpace     = glGetUniformLocation(p, "uLightSpace");
+        app.cu.camPos         = glGetUniformLocation(p, "uCamPos");
+        app.cu.time           = glGetUniformLocation(p, "uTime");
+        app.cu.tornadoPos     = glGetUniformLocation(p, "uTornadoPos");
+        app.cu.tornadoScale   = glGetUniformLocation(p, "uTornadoScale");
+        app.cu.weather        = glGetUniformLocation(p, "uWeather");
+        app.cu.efScale        = glGetUniformLocation(p, "uEFScale");
+        app.cu.windFactor     = glGetUniformLocation(p, "uWindFactor");
+        app.cu.fadeNear       = glGetUniformLocation(p, "uFadeNear");
+        app.cu.fadeFar        = glGetUniformLocation(p, "uFadeFar");
+        app.cu.albedo         = glGetUniformLocation(p, "uAlbedo");
+        app.cu.useCutout      = glGetUniformLocation(p, "uUseCutout");
+        app.cu.shadowMap      = glGetUniformLocation(p, "uShadowMap");
+        app.cu.shadowsEnabled = glGetUniformLocation(p, "uShadowsEnabled");
+        app.cu.timeOfDay      = glGetUniformLocation(p, "uTimeOfDay");
+        app.cu.lightningFlash = glGetUniformLocation(p, "uLightningFlash");
+    }
 
     // ══════════════════════════════════════
-    // Procedural high-resolution surface textures (src/textures.h)
+    // Procedural PBR architectural & alpha-cutout foliage textures (src/textures.h)
     // ══════════════════════════════════════
-    app.brickTex = createArchitecturalTexture();
-    app.leafTex  = createFoliageTexture();
+    app.brickTex  = createBrickTexture();
+    app.sidingTex = createSidingTexture();
+    app.roofTex   = createRoofTexture();
+    app.metalTex  = createMetalTexture();
+    app.leafTex   = createOakLeafClusterTexture();
+    app.pineTex   = createPineBoughTexture();
+    app.grassTex  = createGrassTuftTexture();
+    app.groundCover.init();
 
     // ══════════════════════════════════════
     // Procedural bitmap font (16x6 grid, chars 32-127)
@@ -4206,8 +4333,15 @@ int main() {
     glDeleteBuffers(1, &app.rainVBO);
     glDeleteVertexArrays(1, &app.rainVAO);
     glDeleteVertexArrays(1, &app.skyVAO);
+    app.groundCover.destroy();
+    if (app.coverProgram) glDeleteProgram(app.coverProgram);
     glDeleteTextures(1, &app.brickTex);
+    glDeleteTextures(1, &app.sidingTex);
+    glDeleteTextures(1, &app.roofTex);
+    glDeleteTextures(1, &app.metalTex);
     glDeleteTextures(1, &app.leafTex);
+    glDeleteTextures(1, &app.pineTex);
+    glDeleteTextures(1, &app.grassTex);
     glDeleteTextures(1, &app.fontTex);
     glDeleteBuffers(1, &app.hudVBO);
     glDeleteVertexArrays(1, &app.hudVAO);
