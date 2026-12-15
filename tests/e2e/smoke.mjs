@@ -67,6 +67,8 @@ async function desktop(browser) {
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('tornado:runend', { detail: { outcome: 1 } })));
     await page.waitForSelector('#dlg-end[open]', { timeout: 5000 });
     check(true, 'run end shows the results dialog');
+    check(await page.locator('#end-stats dt').count() === 10 && await page.isVisible('#btn-card'),
+        'results dialog shows 10 run stats (incl. pace and EF scale) and the score card button');
     const chips = await page.$$eval('#end-unlocks .chip-gold', els => els.map(e => e.textContent));
     check(chips.includes('Prima furtună'), 'first finished run unlocks an achievement in the results dialog');
     const tokensBefore = runBodies.length;
@@ -77,6 +79,10 @@ async function desktop(browser) {
     await page.click('#btn-profile');
     await page.waitForSelector('#dlg-profile[open]', { timeout: 5000 });
     check(/^1 \/ \d+$/.test((await page.textContent('#ach-count')).trim()), 'profile lists 1 unlocked achievement');
+    check(await page.locator('#profile-skins .skin-btn').count() === 5, 'profile renders the 5 tornado skin options');
+    await page.click('[data-ach-filter] [data-value="done"]');
+    check(await page.locator('#ach-list .ach').count() === 1, 'achievement filter "done" shows only unlocked items');
+    await page.click('[data-ach-filter] [data-value="all"]');
     await page.keyboard.press('Escape');
 
     await page.click('#btn-scores');
@@ -166,7 +172,11 @@ async function english(browser) {
         'page text and title are in English');
     const left = await page.evaluate(romanianLeftovers);
     check(left.length === 0, 'no Romanian text left on the page' + (left.length ? ': ' + left.slice(0, 5).join(' | ') : ''));
-    check(await page.evaluate(() => typeof Module._set_language === 'function'), 'game exports set_language for the HUD');
+    check(await page.evaluate(() => typeof Module._set_language === 'function' &&
+                                    typeof Module._set_tornado_skin === 'function' &&
+                                    typeof Module._set_camera_follow === 'function' &&
+                                    typeof Module._snap_camera_to_tornado === 'function'),
+        'game exports set_language, set_tornado_skin and camera controls');
 
     await page.click('#btn-settings');
     await page.click('[data-setting="lang"] [data-value="ro"]');

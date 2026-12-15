@@ -11,29 +11,40 @@ Emscripten/WASM). Live at **https://tornado.micutu.com**.
 ## Features
 
 **Game**
-- Procedural tornado mesh with swirl animation + particle system
-- Infinite procedurally generated world: terrain, water, houses, trees, fences, cars, poles
-- 10 waves with EF0–EF5 tornado scales, combo multiplier up to ×5, endless mode after victory
+- Real-time directional shadow mapping (PCF), ACES filmic tone mapping, raycasted supercell sky
+  with rotating overhead wall cloud, and a 3-layer volumetric tornado funnel with 5 unlockable
+  skins (Storm, Fire, Ice, Plasma, Gold)
+- Infinite procedurally generated world: multi-octave terrain, depth-aware lakes with shoreline
+  foam, county roads, detailed farmhouses, barns, townhouses, silos, water towers, pine/oak
+  groves, sedans/pickups, fences and power poles
+- 10 escalating storm sectors (`EF0`–`EF5`) with distinct biomes, lighting and landmarks, combo
+  multiplier up to ×5, and endless mode after victory
 - Time Attack (3-minute score chase) and 3 difficulty levels, locked for the whole run
 - Daily challenge: a different world every UTC day (seeded terrain and objects), the same
   start, light and power-up sequence for everyone, with its own daily leaderboard
 - 6 power-ups (speed, size ×2, magnet, shield, score ×2, freeze) that expire if ignored
 - Cows, sheep, cars and birds that flee; day/night cycle; rain, lightning and thunder
-- Procedural Web Audio sound with a master volume
+- Procedural Web Audio sound with combo-pitched destruction chimes, vehicle horns, pause ducking
+  and a master volume
 
 **Web**
-- Full-screen responsive UI (desktop, phone portrait/landscape, notch safe areas)
-- Touch joystick + look, keyboard, mouse and gamepad; reduced-motion option
+- Full-screen responsive storm-observatory UI (unobstructed 3D stage with command rail on desktop,
+  phone portrait/landscape, notch safe areas)
+- Retina HTML/SVG storm-telemetry HUD (`EF0`–`EF5` badges, tornado compass, wave progress, active
+  power-ups) and live Doppler weather radar
+- Touch joystick + look (with double-tap camera center), keyboard, mouse (with scroll zoom and
+  optional auto-follow camera) and gamepad; reduced-motion option
 - Pause on tab switch, wake lock while playing, fullscreen + landscape lock
 - Global leaderboard (classic / time attack × difficulty × all-time / month / week / day),
-  local history, score sharing, portable player profile code
-- Player profile: lifetime statistics and 21 achievements (per run, cumulative, streaks,
-  leaderboard placings), unlocked live on the results screen
+  local history, score sharing, downloadable 1200×630 PNG score card, portable player profile code
+- Player profile: lifetime statistics, 24 filterable achievements (per run, cumulative, streaks,
+  leaderboard placings) and unlockable tornado styles
 - Romanian and English (page and in-game HUD), picked from the browser's languages and
   switchable in Settings; the HTML stays Romanian for search engines
 - Installable app (manifest, icons, gameplay screenshots for the install dialog) that also
   plays offline after the first visit
-- SEO: canonical URL, Open Graph / X preview card, JSON-LD, sitemap, robots, real 404
+- SEO: canonical URL, Open Graph / X preview card, `VideoGame` + `FAQPage` JSON-LD, sitemap,
+  robots, real 404
 
 **Engineering**
 - Strict Content-Security-Policy (no inline script or style), security headers on every response
@@ -88,7 +99,10 @@ and then loads `tornado.js`. C++ ⇄ JS talk through exported functions (`start_
 |-------|--------|
 | Mouse / right finger | Steer the tornado |
 | Right click + drag | Rotate the camera |
+| Scroll wheel | Zoom in / out |
 | W/A/S/D, arrows / left finger | Move the camera |
+| Space / double-tap right | Center camera on the tornado |
+| V | Auto-follow camera on/off |
 | P or Esc | Pause |
 | M | Sound on/off |
 | F | Fullscreen |
@@ -221,6 +235,9 @@ check fails. Asset names carry a content hash, so nothing needs purging on Cloud
 │   ├── web_bridge.h          # run lifecycle events + stats for the web UI
 │   ├── audio_web.h           # Web Audio effects (no-ops on desktop)
 │   ├── i18n.h                # HUD text, Romanian + English
+│   ├── levels.h              # 10 storm biome sectors (EF0–EF5) and landmark definitions
+│   ├── meshes.h, textures.h  # procedural multi-part 3D models and micro-textures
+│   ├── shadow_map.h          # directional shadow map (OpenGL 3.3 / WebGL 2)
 │   ├── terrain_noise.h, font5x7.h
 │   └── test_math.cpp         # unit tests
 ├── shaders/                  # GLSL 330 core, patched to GLSL ES 300 for WebGL

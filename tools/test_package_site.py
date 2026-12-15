@@ -114,6 +114,15 @@ class PackageSiteTest(unittest.TestCase):
             for f in files:
                 self.assertEqual(os.stat(os.path.join(root, f)).st_mode & 0o777, 0o644, f)
 
+    def test_structured_data_json_ld_is_valid(self):
+        self.run_package()
+        html = self.read("index.html")
+        blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+        self.assertEqual(len(blocks), 1)
+        data = json.loads(blocks[0])
+        types = {node.get("@type") for node in data.get("@graph", [data])}
+        self.assertEqual(types, {"VideoGame", "FAQPage"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
