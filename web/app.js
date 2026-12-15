@@ -2029,5 +2029,9 @@
         toast(t('Tornada 3D a fost instalată'));
     });
 
+    window.addEventListener('pagehide', function () {
+        if (state.ready) call('set_paused', 1);
+    });
+
     boot();
 })();

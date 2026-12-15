@@ -439,6 +439,13 @@ struct AppState {
     double lastT     = 0.0;
     double fpsTimer  = 0.0;
     int    fpsFrames = 0;
+#ifdef PLATFORM_EMSCRIPTEN
+    // Non-blocking 2-frame GPU fence ring: caps command-buffer backlog on slow/software GPUs
+    // while keeping zero stall on fast hardware GPUs.
+    GLsync gpuSync[2]     = {nullptr, nullptr};
+    double gpuSyncTime[2] = {0.0, 0.0};
+    int    gpuSyncIdx     = 0;
+#endif
 
     // Mouse-look state
     bool   mouseLookActive = false;
@@ -1530,6 +1537,20 @@ static void main_loop() {
         return;
     }
 
+#ifdef PLATFORM_EMSCRIPTEN
+    {
+        GLsync& slot = s.gpuSync[s.gpuSyncIdx];
+        if (slot) {
+            GLint status = GL_UNSIGNALED;
+            glGetSynciv(slot, GL_SYNC_STATUS, 1, nullptr, &status);
+            if (status != GL_SIGNALED && (glfwGetTime() - s.gpuSyncTime[s.gpuSyncIdx]) < 2.0)
+                return;
+            glDeleteSync(slot);
+            slot = nullptr;
+        }
+    }
+#endif
+
     // -- Timing --
     double nowT = glfwGetTime();
     float  dt   = (float)(nowT - s.lastT);
@@ -2367,28 +2388,8 @@ static void main_loop() {
     glViewport(0, 0, width, height);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // ── 3D Supercell Sky & Overhead Mesocyclone Wall Cloud ──
-    glDisable(GL_DEPTH_TEST);
-    glUseProgram(s.skyProgram);
-    glUniform1f(s.su.lightningFlash, flash);
-    glUniform1f(s.su.time, t);
-    glUniform1f(s.su.timeOfDay, s.dayTime);
-    glUniform1f(s.su.weather, s.weatherIntensity);
-    glUniform1f(s.su.efScale, (float)std::clamp(s.wave.efScale, 0, 5));
-    glUniform3fv(s.su.camPos, 1, glm::value_ptr(s.camera.pos));
-    glUniform3fv(s.su.camForward, 1, glm::value_ptr(camForward));
-    glUniform3fv(s.su.camRight, 1, glm::value_ptr(camRight));
-    glUniform3fv(s.su.camUp, 1, glm::value_ptr(camUp));
-    glUniform1f(s.su.tanHalfFov, tanf(fovRad * 0.5f));
-    glUniform1f(s.su.aspect, aspect);
-    glUniform2fv(s.su.tornadoPos, 1, glm::value_ptr(s.tornadoPos));
-    glUniform1f(s.su.tornadoScale, s.tornadoScale);
-    glBindVertexArray(s.skyVAO);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glEnable(GL_DEPTH_TEST);
-
     // ════════════════════════════════
-    // MAIN SHADER — scene + tornado
+    // MAIN SHADER — opaque scene first (Early-Z skips ~60% of sky raycasting pixels)
     // ════════════════════════════════
     glUseProgram(s.program);
     auto& mu = s.mu;
@@ -2427,25 +2428,6 @@ static void main_loop() {
         glUniform1i(mu.hasAlbedo, 0);
         glBindVertexArray(s.groundVAO);
         glDrawElements(GL_TRIANGLES, s.terrainIndexCount, GL_UNSIGNED_INT, nullptr);
-    }
-
-    // -- Water plane (follows the terrain grid so it is also infinite) --
-    {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glm::mat4 model = glm::translate(glm::mat4(1.0f),
-                              glm::vec3(s.terrainCenter.x, 0.0f, s.terrainCenter.y));
-        glm::mat3 nm = normalMat3(model);
-        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
-        glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
-        glUniform1f(mu.enableSwirl, 0.0f);
-        glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
-        glUniform1f(mu.opacity, 0.65f);
-        glUniform1i(mu.objType, 6);  // water type
-        glUniform1i(mu.hasAlbedo, 0);
-        glBindVertexArray(s.waterVAO);
-        glDrawElements(GL_TRIANGLES, s.waterIndexCount, GL_UNSIGNED_INT, nullptr);
-        glDisable(GL_BLEND);
     }
 
     // -- Buildings, Barns, Townhouses & Landmarks --
@@ -2642,9 +2624,48 @@ static void main_loop() {
         }
     }
 
-    // ── Translucent 3D passes (power-ups, scorch marks, tornado, fading debris, particles, rain) ──
+    // ── 3D Supercell Sky & Overhead Mesocyclone Wall Cloud (Early-Z at depth 1.0) ──
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glUseProgram(s.skyProgram);
+    glUniform1f(s.su.lightningFlash, flash);
+    glUniform1f(s.su.time, t);
+    glUniform1f(s.su.timeOfDay, s.dayTime);
+    glUniform1f(s.su.weather, s.weatherIntensity);
+    glUniform1f(s.su.efScale, (float)std::clamp(s.wave.efScale, 0, 5));
+    glUniform3fv(s.su.camPos, 1, glm::value_ptr(s.camera.pos));
+    glUniform3fv(s.su.camForward, 1, glm::value_ptr(camForward));
+    glUniform3fv(s.su.camRight, 1, glm::value_ptr(camRight));
+    glUniform3fv(s.su.camUp, 1, glm::value_ptr(camUp));
+    glUniform1f(s.su.tanHalfFov, tanf(fovRad * 0.5f));
+    glUniform1f(s.su.aspect, aspect);
+    glUniform2fv(s.su.tornadoPos, 1, glm::value_ptr(s.tornadoPos));
+    glUniform1f(s.su.tornadoScale, s.tornadoScale);
+    glBindVertexArray(s.skyVAO);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+
+    // ── Translucent 3D passes (water, power-ups, scorch marks, tornado, fading debris, particles, rain) ──
+    glUseProgram(s.program);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // -- Water plane (follows the terrain grid so it is also infinite) --
+    {
+        glm::mat4 model = glm::translate(glm::mat4(1.0f),
+                              glm::vec3(s.terrainCenter.x, 0.0f, s.terrainCenter.y));
+        glm::mat3 nm = normalMat3(model);
+        glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
+        glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
+        glUniform1f(mu.enableSwirl, 0.0f);
+        glUniform3f(mu.tint, 1.0f, 1.0f, 1.0f);
+        glUniform1f(mu.opacity, 0.65f);
+        glUniform1i(mu.objType, 6);  // water type
+        glUniform1i(mu.hasAlbedo, 0);
+        glBindVertexArray(s.waterVAO);
+        glDrawElements(GL_TRIANGLES, s.waterIndexCount, GL_UNSIGNED_INT, nullptr);
+    }
 
     // -- Power-ups (floating glowing beacons) --
     if (!s.powerUps.empty() && s.debrisCube.vao) {
@@ -3507,6 +3528,11 @@ static void main_loop() {
 #ifndef PLATFORM_EMSCRIPTEN
     glfwSwapBuffers(s.window);
     glfwPollEvents();
+#else
+    s.gpuSync[s.gpuSyncIdx] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    s.gpuSyncTime[s.gpuSyncIdx] = glfwGetTime();
+    s.gpuSyncIdx ^= 1;
+    glFlush();
 #endif
 }
 
@@ -4135,6 +4161,11 @@ int main() {
 #endif
 
     // ── Cleanup ──
+#ifdef PLATFORM_EMSCRIPTEN
+    for (int i = 0; i < 2; ++i) {
+        if (app.gpuSync[i]) { glDeleteSync(app.gpuSync[i]); app.gpuSync[i] = nullptr; }
+    }
+#endif
     app.shadowMap.destroy();
     if (app.shadowProgram) glDeleteProgram(app.shadowProgram);
     glDeleteBuffers(1, &app.tornadoVBO);
