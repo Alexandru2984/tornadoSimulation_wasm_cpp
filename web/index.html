@@ -3,10 +3,14 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <title>Tornada 3D — joc de distrugere în browser (WebAssembly)</title>
-    <meta name="description" content="Controlează o tornadă și distruge case, mașini, copaci și animale într-o lume 3D infinită. 10 valuri, Time Attack, power-up-uri și clasament global. Gratuit, direct în browser, fără instalare.">
+    <title>Tornada 3D — simulator și joc de distrugere 3D în browser (WebGL 2)</title>
+    <meta name="description" content="Controlează o tornadă 3D realistă peste sate, ferme, șosele și lacuri sub nori supercell. 10 sectoare EF0–EF5, radar Doppler live, Time Attack, provocarea zilei și clasament global. Gratuit în browser, fără instalare.">
+    <meta name="keywords" content="Tornada 3D, joc tornada, simulator tornada 3D, joc browser WebGL, joc WebAssembly, EF5 tornado game, tornado simulator browser, joc distrugere gratuit">
+    <meta name="author" content="Alexandru2984">
     <link rel="canonical" href="https://tornado.micutu.com/">
-    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="alternate" hreflang="ro" href="https://tornado.micutu.com/">
+    <link rel="alternate" hreflang="x-default" href="https://tornado.micutu.com/">
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
     <meta name="color-scheme" content="dark">
     <meta name="theme-color" content="#0c0e10">
     <meta name="format-detection" content="telephone=no">
@@ -28,17 +32,18 @@
     <meta property="og:locale" content="ro_RO">
     <meta property="og:locale:alternate" content="en_US">
     <meta property="og:url" content="https://tornado.micutu.com/">
-    <meta property="og:title" content="Tornada 3D — distruge tot în calea ta">
-    <meta property="og:description" content="Joc 3D gratuit în browser: controlezi o tornadă, rași case, mașini și ferme, urci în clasamentul global. Fără instalare, merge și pe telefon.">
+    <meta property="og:title" content="Tornada 3D — simulator 3D de furtună și distrugere în browser">
+    <meta property="og:description" content="Ghidează o tornadă prin 10 sectoare EF0–EF5: sate, hambare, silozuri, mașini și nori supercell. Radar Doppler live și clasament global — gratuit, direct în browser.">
     <meta property="og:image" content="https://tornado.micutu.com/og-image.jpg">
     <meta property="og:image:type" content="image/jpeg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Tornada 3D — pâlnie de tornadă trecând printr-un sat 3D sub nori de furtună">
+    <meta property="og:image:alt" content="Tornada 3D — pâlnie de tornadă trecând printr-un sat 3D sub nori supercell cu radar Doppler">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Tornada 3D — distruge tot în calea ta">
-    <meta name="twitter:description" content="Joc 3D gratuit în browser: controlezi o tornadă și urci în clasamentul global.">
+    <meta name="twitter:title" content="Tornada 3D — simulator 3D de furtună și distrugere în browser">
+    <meta name="twitter:description" content="Ghidează o tornadă prin 10 sectoare EF0–EF5, direct în browser prin C++ și WebAssembly.">
     <meta name="twitter:image" content="https://tornado.micutu.com/og-image.jpg">
+    <meta name="twitter:image:alt" content="Tornada 3D — pâlnie de tornadă trecând printr-un sat 3D sub nori supercell">
 
     <!-- Start the engine downloads in parallel with app.js (names rewritten at deploy) -->
     <link rel="preload" href="tornado.js" as="script">
@@ -61,15 +66,30 @@
                     "https://tornado.micutu.com/screenshots/menu-wide.webp",
                     "https://tornado.micutu.com/screenshots/menu-narrow.webp"
                 ],
-                "description": "Controlează o tornadă și distruge case, mașini, copaci și animale într-o lume 3D infinită. 10 valuri, Time Attack, provocarea zilei, power-up-uri și clasament global.",
+                "description": "Simulator și joc 3D gratuit de distrugere în browser: controlează o tornadă prin 10 sectoare EF0–EF5 cu sate detaliate, șosele, nori supercell, umbre dinamice, radar Doppler live, Time Attack, provocarea zilei și clasament global.",
+                "keywords": "Tornada 3D, joc tornada, simulator tornada 3D, WebGL 2, WebAssembly, EF5, arcade destruction",
                 "inLanguage": ["ro", "en"],
                 "genre": ["Arcade", "Acțiune", "Simulare"],
                 "gamePlatform": ["Web browser", "Desktop", "Mobile"],
                 "applicationCategory": "GameApplication",
                 "operatingSystem": "Orice browser cu WebGL 2",
+                "softwareRequirements": "WebGL 2 și WebAssembly",
                 "playMode": "SinglePlayer",
+                "numberOfPlayers": { "@type": "QuantitativeValue", "minValue": 1, "maxValue": 1 },
                 "isAccessibleForFree": true,
-                "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RON" },
+                "featureList": [
+                    "10 sectoare progresive de furtună EF0–EF5 și mod infinit",
+                    "Motor grafic C++ / WebAssembly cu WebGL 2, umbre în timp real și nori supercell",
+                    "Radar Doppler live, telemetrie de furtună și 5 stiluri deblocabile",
+                    "Time Attack 3 minute, provocarea zilei și clasament global",
+                    "Instalabil ca aplicație offline (PWA) pe desktop și telefon"
+                ],
+                "offers": {
+                    "@type": "Offer",
+                    "price": "0",
+                    "priceCurrency": "RON",
+                    "availability": "https://schema.org/InStock"
+                },
                 "author": { "@type": "Person", "name": "Alexandru2984", "url": "https://github.com/Alexandru2984" }
             },
             {
@@ -79,6 +99,16 @@
                         "@type": "Question",
                         "name": "Este gratuit?",
                         "acceptedAnswer": { "@type": "Answer", "text": "Da. Jocul este gratuit, fără reclame și fără cont." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Cum funcționează cele 10 sectoare EF0–EF5?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Fiecare val te poartă printr-un sector cu atmosferă și arhitectură distinctă — de la Pășunea Lină (EF0) și Valea Fermei până la Câmpia Silozurilor, Cartierul de Vest și furtuna nocturnă EF5 Ochiul Apocalipsei. După valul 10 poți continua în mod infinit." }
+                    },
+                    {
+                        "@type": "Question",
+                        "name": "Merge pe telefon și cu gamepad?",
+                        "acceptedAnswer": { "@type": "Answer", "text": "Da. Pe telefon ai joystick virtual pe stânga și control tactil pentru privire și tornadă pe dreapta, iar pe desktop poți folosi mouse + tastatură sau orice gamepad standard." }
                     },
                     {
                         "@type": "Question",
@@ -284,8 +314,9 @@
                 <div class="about-col">
                     <h2>Funcționalități</h2>
                     <ul class="bullets">
-                        <li>Lume procedurală infinită, ciclu zi/noapte și vreme dinamică: ploaie, fulgere și cer senin.</li>
-                        <li>Șase power-up-uri: viteză, mărime dublă, magnet, scut, scor ×2 și înghețarea timpului.</li>
+                        <li>10 sectoare progresive EF0–EF5 cu biomuri, lumină, nori supercell și repere proprii (silozuri și turnuri de apă).</li>
+                        <li>Lume procedurală infinită cu șosele, sate, hambare, păduri de brazi și stejari, lacuri, ploaie și fulgere.</li>
+                        <li>Radar Doppler live, telemetrie EF0–EF5 și șase power-up-uri: viteză, mărime dublă, magnet, scut, scor ×2 și înghețarea timpului.</li>
                         <li>Vaci, oi, mașini și păsări care fug de tornadă, combo-uri și multiplicatori de scor.</li>
                         <li>Clasament global pe moduri, dificultate și perioadă (azi, săptămâna aceasta, luna aceasta, tot timpul).</li>
                         <li>Se poate instala ca aplicație și se joacă și offline.</li>
@@ -298,6 +329,14 @@
                     <details>
                         <summary>Este gratuit?</summary>
                         <p>Da. Jocul este gratuit, fără reclame și fără cont.</p>
+                    </details>
+                    <details>
+                        <summary>Cum funcționează cele 10 sectoare EF0–EF5?</summary>
+                        <p>Fiecare val te poartă printr-un sector cu atmosferă și arhitectură distinctă — de la Pășunea Lină (EF0) și Valea Fermei până la Câmpia Silozurilor, Cartierul de Vest și furtuna nocturnă EF5 Ochiul Apocalipsei. După valul 10 poți continua în mod infinit.</p>
+                    </details>
+                    <details>
+                        <summary>Merge pe telefon și cu gamepad?</summary>
+                        <p>Da. Pe telefon ai joystick virtual pe stânga și control tactil pentru privire și tornadă pe dreapta, iar pe desktop poți folosi mouse + tastatură sau orice gamepad standard.</p>
                     </details>
                     <details>
                         <summary>De ce nu pornește jocul?</summary>

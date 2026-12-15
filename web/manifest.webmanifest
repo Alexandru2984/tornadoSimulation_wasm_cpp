@@ -2,7 +2,7 @@
     "id": "/",
     "name": "Tornada 3D",
     "short_name": "Tornada 3D",
-    "description": "Controlează o tornadă și distruge tot ce prinzi într-o lume 3D infinită.",
+    "description": "Simulare și joc 3D de distrugere cu tornadă direct în browser: 10 sectoare EF0–EF5, sate detaliate, nori supercell și radar Doppler.",
     "lang": "ro",
     "dir": "ltr",
     "start_url": "/?source=pwa",
@@ -10,8 +10,8 @@
     "display": "fullscreen",
     "display_override": ["fullscreen", "standalone"],
     "orientation": "landscape",
-    "background_color": "#0b1020",
-    "theme_color": "#0b1020",
+    "background_color": "#0c0e10",
+    "theme_color": "#0c0e10",
     "categories": ["games", "entertainment"],
     "icons": [
         { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
@@ -21,9 +21,9 @@
     ],
     "screenshots": [
         { "src": "screenshots/gameplay-wide.webp", "sizes": "1280x720", "type": "image/webp", "form_factor": "wide",
-          "label": "Tornada trece printr-un sat și ridică moloz în aer" },
+          "label": "Tornada traversează un sat 3D sub nori supercell, cu radar Doppler și telemetrie EF0–EF5" },
         { "src": "screenshots/menu-wide.webp", "sizes": "1280x720", "type": "image/webp", "form_factor": "wide",
-          "label": "Meniul principal: joc clasic, Time Attack și trei dificultăți" },
+          "label": "Meniul principal: 10 sectoare EF0–EF5, Time Attack și provocarea zilei" },
         { "src": "screenshots/menu-narrow.webp", "sizes": "780x1688", "type": "image/webp", "form_factor": "narrow",
           "label": "Meniul principal pe telefon" }
     ]
