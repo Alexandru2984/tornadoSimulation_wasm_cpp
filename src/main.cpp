@@ -1604,10 +1604,12 @@ static void main_loop() {
     {
         GLsync& slot = s.gpuSync[s.gpuSyncIdx];
         if (slot) {
-            GLint status = GL_UNSIGNALED;
-            glGetSynciv(slot, GL_SYNC_STATUS, 1, nullptr, &status);
-            if (status != GL_SIGNALED && (glfwGetTime() - s.gpuSyncTime[s.gpuSyncIdx]) < 2.0)
+            GLenum waitRes = glClientWaitSync(slot, 0, 0);
+            bool done = (waitRes == GL_ALREADY_SIGNALED || waitRes == GL_CONDITION_SATISFIED);
+            if (!done && (glfwGetTime() - s.gpuSyncTime[s.gpuSyncIdx]) < 0.45) {
+                glFlush();
                 return;
+            }
             glDeleteSync(slot);
             slot = nullptr;
         }
@@ -1618,7 +1620,8 @@ static void main_loop() {
     double nowT = glfwGetTime();
     float  dt   = (float)(nowT - s.lastT);
     s.lastT     = nowT;
-    if (dt > 0.1f || dt < 0.0f) dt = 0.016f;
+    if (dt < 0.0f || dt > 4.0f) dt = 0.016f;
+    else if (dt > 0.05f)        dt = 0.05f;
 
     s.gameTime += dt;
     float t = s.gameTime;

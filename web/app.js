@@ -1239,7 +1239,7 @@
         });
     }
     // Arrow keys move within a radio group (WAI-ARIA radio pattern)
-    $all('.segmented').forEach(function (group) {
+    $all('[role="radiogroup"]').forEach(function (group) {
         group.addEventListener('keydown', function (e) {
             if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(e.key) < 0) return;
             var btns = $all('button', group);

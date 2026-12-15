@@ -35,67 +35,55 @@ const og = `<!doctype html><html><head><meta charset="utf-8"><style>
   }
   .bg-img {
     position: absolute; inset: 0; width: 100%; height: 100%;
-    object-fit: cover; object-position: 50% 48%;
-    transform: scale(1.22) translate(9%, 3%);
+    object-fit: cover; object-position: 50% 62%;
+    transform: scale(1.32) translate(5%, -3%);
     filter: contrast(1.08) saturate(1.10);
   }
   .scrim {
     position: absolute; inset: 0;
     background:
-      linear-gradient(90deg, rgba(10, 12, 14, 0.96) 0%, rgba(10, 12, 14, 0.86) 42%, rgba(10, 12, 14, 0.16) 72%, rgba(10, 12, 14, 0.06) 100%),
-      linear-gradient(180deg, rgba(10, 12, 14, 0.20) 0%, rgba(10, 12, 14, 0.36) 100%);
+      linear-gradient(90deg, rgba(8, 10, 13, 0.88) 0%, rgba(8, 10, 13, 0.68) 42%, rgba(8, 10, 13, 0.08) 72%, rgba(8, 10, 13, 0.0) 100%),
+      linear-gradient(180deg, rgba(8, 10, 13, 0.12) 0%, rgba(8, 10, 13, 0.42) 100%);
   }
-  .top-rule { position: absolute; top: 0; left: 0; right: 0; height: 7px; background: #e9a229; }
   .wrap {
-    position: absolute; left: 64px; top: 68px; bottom: 54px; width: 640px;
+    position: absolute; left: 68px; top: 82px; bottom: 58px; width: 680px;
     display: flex; flex-direction: column;
   }
-  .eyebrow {
-    font: 700 17px/1 ui-monospace, Menlo, Consolas, monospace;
-    letter-spacing: 0.16em; text-transform: uppercase;
-    color: #f6ba49; margin-bottom: 20px;
-  }
-  .brand { display: flex; align-items: center; gap: 18px; margin-bottom: 24px; }
-  .brand svg { width: 68px; height: 68px; flex: none; }
   h1 {
-    font-size: 76px; line-height: 1; margin: 0; font-weight: 900; white-space: nowrap;
-    letter-spacing: -0.035em; color: #f3efe6;
+    font-size: 82px; line-height: 0.98; margin: 0 0 22px; font-weight: 900; white-space: nowrap;
+    letter-spacing: -0.038em; color: #ffffff;
+    text-shadow: 0 4px 24px rgba(0, 0, 0, 0.72);
   }
   p {
     font-size: 27px; line-height: 1.42; margin: 0 0 34px;
-    color: #d0cdc4; max-width: 34ch;
+    color: rgba(243, 241, 236, 0.88); max-width: 33ch;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.72);
   }
-  .chips { display: flex; gap: 10px; flex-wrap: nowrap; }
-  .chip {
-    font: 700 16px/1 ui-monospace, Menlo, Consolas, monospace;
-    letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap;
-    padding: 10px 14px; border-radius: 5px;
-    border: 1px solid rgba(235, 228, 214, 0.26);
-    background: rgba(14, 17, 20, 0.82); color: #f3efe6;
+  .meta {
+    display: flex; gap: 14px; align-items: center; flex-wrap: nowrap; white-space: nowrap;
+    font: 600 17px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: rgba(243, 241, 236, 0.82);
+    border-left: 3px solid #e6a336; padding-left: 16px;
   }
-  .chip.hi { border-color: #e9a229; background: rgba(233, 162, 41, 0.20); color: #f6ba49; }
   .url {
     margin-top: auto; white-space: nowrap;
-    font: 700 21px/1 ui-monospace, Menlo, Consolas, monospace;
-    color: #f6ba49; letter-spacing: 0.03em;
+    font: 600 21px/1 ui-monospace, Menlo, Consolas, monospace;
+    color: rgba(243, 241, 236, 0.86); letter-spacing: 0.02em;
   }
 </style></head><body>
   ${shotB64 ? `<img class="bg-img" src="${shotB64}" alt="">` : ''}
   <div class="scrim"></div>
-  <div class="top-rule"></div>
   <div class="wrap">
-    <div class="eyebrow">SIMULARE 3D · WEBASSEMBLY · WEBGL 2</div>
-    <div class="brand">
-      ${svg.replace('<svg ', '<svg width="72" height="72" ')}
-      <h1>Tornada 3D</h1>
-    </div>
+    <h1>Tornada 3D</h1>
     <p>Controlează o tornadă prin 10 sectoare EF0–EF5, sate 3D și nori supercell — direct în browser.</p>
-    <div class="chips">
-      <span class="chip hi">10 sectoare EF0–EF5</span>
-      <span class="chip">Radar Doppler</span>
-      <span class="chip">Clasament global</span>
+    <div class="meta">
+      <span>10 sectoare EF0–EF5</span>
+      <span>·</span>
+      <span>Radar Doppler</span>
+      <span>·</span>
+      <span>WebGL 2 / WASM</span>
     </div>
-    <div class="url">tornado.micutu.com · gratuit, fără instalare</div>
+    <div class="url">tornado.micutu.com</div>
   </div>
 </body></html>`;
 

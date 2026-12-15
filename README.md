@@ -11,12 +11,15 @@ Emscripten/WASM). Live at **https://tornado.micutu.com**.
 ## Features
 
 **Game**
-- Real-time directional shadow mapping (PCF), ACES filmic tone mapping, raycasted supercell sky
-  with rotating overhead wall cloud, and a 3-layer volumetric tornado funnel with 5 unlockable
-  skins (Storm, Fire, Ice, Plasma, Gold)
-- Infinite procedurally generated world: multi-octave terrain, depth-aware lakes with shoreline
-  foam, county roads, detailed farmhouses, barns, townhouses, silos, water towers, pine/oak
-  groves, sedans/pickups, fences and power poles
+- PBR Cook-Torrance specular + bump-mapped procedural materials, rotated Poisson-disk PCF shadows,
+  ACES filmic tone mapping, raycasted supercell sky with rotating wall cloud, 3D branching
+  lightning bolts, and a multi-vortex volumetric tornado funnel with 5 unlockable skins
+- Infinite hardware-instanced procedural world: countryside parcel biomes (meadows, wheat fields,
+  plowed loam, dry steppe, rock, lakes with foam), cracked wet-puddle asphalt roads, instanced
+  wind-swaying grass/wheat tufts, boulders and hay bales, 8 building types (farmhouses, barns,
+  brick cottages, townhouses, churches, gas stations, silos, water towers), 5 alpha-cutout
+  leaf-card tree species (spruce, oak, silver birch, poplar, autumn maple), and 4 vehicle types
+  (sedans, pickups, farm tractors, box trucks)
 - 10 escalating storm sectors (`EF0`–`EF5`) with distinct biomes, lighting and landmarks, combo
   multiplier up to ×5, and endless mode after victory
 - Time Attack (3-minute score chase) and 3 difficulty levels, locked for the whole run
@@ -28,9 +31,9 @@ Emscripten/WASM). Live at **https://tornado.micutu.com**.
   and a master volume
 
 **Web**
-- Full-screen responsive storm-observatory UI (unobstructed 3D stage with command rail on desktop,
-  phone portrait/landscape, notch safe areas)
-- Retina HTML/SVG storm-telemetry HUD (`EF0`–`EF5` badges, tornado compass, wave progress, active
+- Full-bleed live 3D game title screen and responsive unboxed HUD (desktop, phone
+  portrait/landscape, notch safe areas)
+- Clean HTML/SVG storm telemetry (`EF0`–`EF5` badges, tornado compass, wave progress, active
   power-ups) and live Doppler weather radar
 - Touch joystick + look (with double-tap camera center), keyboard, mouse (with scroll zoom and
   optional auto-follow camera) and gamepad; reduced-motion option
@@ -236,7 +239,8 @@ check fails. Asset names carry a content hash, so nothing needs purging on Cloud
 │   ├── audio_web.h           # Web Audio effects (no-ops on desktop)
 │   ├── i18n.h                # HUD text, Romanian + English
 │   ├── levels.h              # 10 storm biome sectors (EF0–EF5) and landmark definitions
-│   ├── meshes.h, textures.h  # procedural multi-part 3D models and micro-textures
+│   ├── ground_cover.h        # hardware-instanced grass/wheat tufts, boulders and hay bales
+│   ├── meshes.h, textures.h  # 8 buildings, 5 leaf-card trees, 4 vehicles and PBR textures
 │   ├── shadow_map.h          # directional shadow map (OpenGL 3.3 / WebGL 2)
 │   ├── terrain_noise.h, font5x7.h
 │   └── test_math.cpp         # unit tests
