@@ -244,15 +244,19 @@
 <div id="fps" class="pill fps" hidden aria-hidden="true"></div>
 <div id="rotate-hint" class="pill rotate-hint" aria-hidden="true">Rotește telefonul pe orizontală pentru o vedere mai bună</div>
 
-<!-- Start screen (live 3D storm world breathes behind the left command rail) -->
+<!-- Start screen: open live 3D storm vista, zero floating modal box -->
 <main id="screen-start" class="screen screen-start">
     <div class="hero-stage">
-        <section class="card start-card" aria-labelledby="title">
-            <div class="eyebrow">SIMULARE 3D · WEBASSEMBLY · EF0–EF5</div>
-            <div class="brand">
-                <svg class="icon brand-icon" aria-hidden="true"><use href="#i-tornado"/></svg>
-                <h1 id="title">Tornada 3D</h1>
-            </div>
+        <nav class="start-top-nav" aria-label="Meniu">
+            <button class="nav-link" id="btn-scores" type="button">Clasament</button>
+            <button class="nav-link" id="btn-profile" type="button">Profil</button>
+            <button class="nav-link" id="btn-help" type="button">Cum se joacă</button>
+            <button class="nav-link" id="btn-settings" type="button">Setări</button>
+            <button class="nav-link" id="btn-install" type="button" hidden>Instalează</button>
+        </nav>
+
+        <section class="title-block" aria-labelledby="title">
+            <h1 id="title">Tornada 3D</h1>
             <p class="tagline">Controlează o tornadă, distruge tot ce prinzi și supraviețuiește 10 valuri — direct în browser.</p>
 
             <div class="loader" id="loader" role="status" aria-live="polite">
@@ -260,33 +264,28 @@
                 <span id="load-text">Se încarcă jocul…</span>
             </div>
 
-            <div class="mode-buttons">
-                <button class="btn btn-primary btn-lg" id="btn-play" type="button" disabled>
+            <div class="menu-list">
+                <button class="menu-play" id="btn-play" type="button" disabled>
                     <svg class="icon"><use href="#i-play"/></svg> Joacă
                 </button>
-                <button class="btn btn-lg" id="btn-timeattack" type="button" disabled>
-                    <svg class="icon"><use href="#i-clock"/></svg> Time Attack · 3 min
+                <button class="menu-item" id="btn-timeattack" type="button" disabled>
+                    <span class="menu-item-title">Time Attack · 3 min</span>
                 </button>
-                <button class="btn btn-daily" id="btn-daily" type="button" disabled aria-describedby="daily-sub">
-                    <svg class="icon"><use href="#i-calendar"/></svg>
-                    <span class="daily-text"><b>Provocarea zilei</b><small id="daily-sub"></small></span>
+                <button class="menu-item menu-daily" id="btn-daily" type="button" disabled aria-describedby="daily-sub">
+                    <span class="menu-item-title">Provocarea zilei</span>
+                    <small id="daily-sub"></small>
                 </button>
             </div>
 
-            <div class="field-label" id="diff-label">Dificultate</div>
-            <div class="segmented" role="radiogroup" aria-labelledby="diff-label" data-setting="difficulty">
-                <button type="button" role="radio" data-value="0">Ușor</button>
-                <button type="button" role="radio" data-value="1">Normal</button>
-                <button type="button" role="radio" data-value="2">Greu</button>
+            <div class="diff-inline">
+                <span class="diff-caption" id="diff-label">Dificultate</span>
+                <div class="diff-tabs" role="radiogroup" aria-labelledby="diff-label" data-setting="difficulty">
+                    <button type="button" role="radio" data-value="0">Ușor</button>
+                    <button type="button" role="radio" data-value="1">Normal</button>
+                    <button type="button" role="radio" data-value="2">Greu</button>
+                </div>
             </div>
 
-            <nav class="start-links" aria-label="Meniu">
-                <button class="btn btn-ghost" id="btn-scores" type="button"><svg class="icon"><use href="#i-trophy"/></svg> Clasament</button>
-                <button class="btn btn-ghost" id="btn-profile" type="button"><svg class="icon"><use href="#i-user"/></svg> Profil</button>
-                <button class="btn btn-ghost" id="btn-help" type="button"><svg class="icon"><use href="#i-help"/></svg> Cum se joacă</button>
-                <button class="btn btn-ghost" id="btn-settings" type="button"><svg class="icon"><use href="#i-gear"/></svg> Setări</button>
-                <button class="btn btn-ghost" id="btn-install" type="button" hidden><svg class="icon"><use href="#i-download"/></svg> Instalează</button>
-            </nav>
             <p class="global-stats" id="global-stats" aria-live="polite"></p>
         </section>
 

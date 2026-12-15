@@ -322,7 +322,6 @@ window.TORNADO_EN = {
     "Pe podium": "On the podium",
     "Intri în primii 3 la provocarea zilei.": "Finish in the top 3 of a daily challenge.",
 
-    "SIMULARE 3D · WEBASSEMBLY · EF0–EF5": "3D SIMULATION · WEBASSEMBLY · EF0–EF5",
     "EF0": "EF0",
     "EF{n}": "EF{n}",
     "Pășunea Lină": "Quiet Meadow",

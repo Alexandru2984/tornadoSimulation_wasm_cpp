@@ -2901,6 +2901,9 @@ static void main_loop() {
 
     // -- Ground steering target beacon & nearby Landmark base rings --
     if (s.groundRing.vao && s.gamePhase != GamePhase::MENU) {
+        // Draw front faces only on tornado layers so back-wall rings never overlap/band!
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
         glDepthMask(GL_FALSE);
         glUniform1i(mu.objType, 8);
         glUniform1i(mu.hasAlbedo, 0);
@@ -2940,6 +2943,9 @@ static void main_loop() {
 
     // -- Soft churned-earth tornado scars on ground --
     if (!s.scorchMarks.empty() && s.scorchVAO) {
+        // Draw front faces only on tornado layers so back-wall rings never overlap/band!
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
         glDepthMask(GL_FALSE);
         glUniform1i(mu.objType, 7);
         glUniform1i(mu.hasAlbedo, 0);
@@ -3025,6 +3031,9 @@ static void main_loop() {
         float ef = std::clamp(s.wave.efScale, 0, 5) / 5.0f;
         glm::vec3 tornadoTint = glm::mix(SKIN_FUNNEL_LOW[sk], SKIN_FUNNEL_HIGH[sk], ef);
 
+        // Draw front faces only on tornado layers so back-wall rings never overlap/band!
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
         glDepthMask(GL_FALSE);
         glUniformMatrix4fv(mu.model, 1, GL_FALSE, glm::value_ptr(model));
         glUniformMatrix3fv(mu.normalMat, 1, GL_FALSE, glm::value_ptr(nm));
@@ -3081,10 +3090,10 @@ static void main_loop() {
             glBindVertexArray(s.tornadoDustVAO);
             glDrawElements(GL_TRIANGLES, s.tornadoDustIndexCount, GL_UNSIGNED_INT, nullptr);
         }
+        glDisable(GL_CULL_FACE);
 
         // Pass 4: 3D Jagged Branching Lightning Bolt during active strikes!
         if (s.lightning.intensity > 0.14f && s.boltVAO && s.boltVertCount > 0) {
-            glDisable(GL_CULL_FACE);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE); // electric additive glow!
             glUniform1i(mu.objType, 8);
             glUniform1f(mu.enableSwirl, 0.0f);
